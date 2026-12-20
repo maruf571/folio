@@ -3,6 +3,8 @@
 A self-hosted music app for a library organised in **folders**: download songs from YouTube as
 MP3, organise them in folders in a web UI, and stream them to phone apps over the Subsonic API.
 
+![Folio's library: an album with its songs, the play queue and the player](docs/screenshots/library.png)
+
 - **Your folders, everywhere.** The web UI and Subsonic apps (folder view) show the folders on
   disk, not a tree rebuilt from tags.
 - **Download** from YouTube and YouTube Music as MP3 only, no video. Files are LAME V0 (≈ 245 kbps
@@ -26,6 +28,18 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
 - **Large libraries on small hardware.** Built and used on a Raspberry Pi with network storage.
   Files are listed first and tags are read in the background, so the app is usable within a
   minute even for thousands of songs.
+
+## Screenshots
+
+| Folders | Download from YouTube |
+|---|---|
+| ![Folder list with the play queue](docs/screenshots/folders.png) | ![Searching YouTube Music and downloading songs as MP3](docs/screenshots/download.png) |
+
+Dark mode follows your system setting:
+
+![The library in dark mode](docs/screenshots/library-dark.png)
+
+<sub>Screenshots use a made-up demo library. The search results are Creative Commons music by Kevin MacLeod.</sub>
 
 ## Run with Docker Compose
 
