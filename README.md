@@ -32,7 +32,7 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
 You need Docker with the Compose plugin. Folio builds from source; there is no prebuilt image yet.
 
 ```bash
-git clone <this repository> folio && cd folio
+git clone https://github.com/maruf571/folio.git && cd folio
 cp .env.example .env        # then edit .env: at least FOLIO_PASSWORD and MUSIC_PATH
 docker compose up -d --build
 ```
