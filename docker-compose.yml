@@ -1,0 +1,50 @@
+# Folio with Docker Compose.
+#
+#   1. cp .env.example .env      then set FOLIO_PASSWORD and MUSIC_PATH in .env
+#   2. docker compose up -d --build
+#   3. open http://localhost:4533 (or http://<server-ip>:4533) and sign in
+#
+# Update to a newer Folio: git pull && docker compose up -d --build
+# Logs:                    docker compose logs -f folio
+
+services:
+  folio:
+    build: .
+    image: folio:latest
+    container_name: folio
+    restart: unless-stopped
+    ports:
+      - "4533:4533"            # web UI and Subsonic API; change the left number to use another port
+    environment:
+      # Login for the web UI and for Subsonic phone apps
+      FOLIO_USER: ${FOLIO_USER:-admin}
+      FOLIO_PASSWORD: ${FOLIO_PASSWORD:?set FOLIO_PASSWORD in .env}
+
+      # Owner of new files in your music folder (run `id` on the server to see your ids)
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+
+      # Default folder for downloads, inside your music folder
+      DOWNLOAD_DIR: Downloads
+      # Seconds between rescans of the music folder (changes made in Folio show at once)
+      SCAN_INTERVAL: 300
+      # Files whose tags are read at the same time (lower it for a slow USB disk)
+      SCAN_WORKERS: 8
+      # Downloads at the same time
+      DOWNLOAD_WORKERS: 2
+      # MP3 quality: LAME VBR 0 (best, ~245 kbps) to 9 (smallest)
+      MP3_QUALITY: "0"
+      # Update yt-dlp on every start; YouTube changes often and old versions stop working
+      YTDLP_AUTO_UPDATE: "true"
+      TZ: ${TZ:-UTC}
+    volumes:
+      # Your music: existing library plus downloads. Folio reads, writes and moves files here.
+      - ${MUSIC_PATH:-./music}:/music
+      # Folio's own data: database, cover cache, temporary download files
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4533/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3

@@ -1,0 +1,115 @@
+"""Folders linked to a YouTube playlist, album or channel; "check" downloads what's new.
+
+What counts as new: a video this folder's link has never downloaded (or skipped) before, and
+whose title isn't already in the folder. Remembering the videos means a song you delete from
+the folder isn't downloaded again on the next check.
+"""
+
+import json
+import logging
+from urllib.parse import urlparse
+
+from . import db
+from .downloader import Job, downloader, resolve_folder, search
+from .names import folder_titles, norm
+
+log = logging.getLogger("folio.links")
+
+MAX_ENTRIES = 1000  # songs read from one link per check
+
+
+def is_youtube(url: str) -> bool:
+    host = urlparse(url.strip()).netloc.lower().split(":")[0]
+    return host in ("youtu.be", "youtube.com") or host.endswith(".youtube.com")
+
+
+def get(folder: str) -> dict | None:
+    r = db.conn().execute("SELECT * FROM folder_links WHERE folder = ?", (folder,)).fetchone()
+    return _row(r) if r else None
+
+
+def all_links() -> list[dict]:
+    return [_row(r) for r in db.conn().execute("SELECT * FROM folder_links ORDER BY folder")]
+
+
+def _row(r) -> dict:
+    return {"id": r["id"], "folder": r["folder"], "url": r["url"], "last_check": r["last_check"],
+            "last_result": json.loads(r["last_result"]) if r["last_result"] else None}
+
+
+def set_link(folder: str, url: str) -> dict:
+    c = db.conn()
+    old = get(folder)
+    if old and old["url"] != url:  # a different playlist: start its memory afresh
+        c.execute("DELETE FROM link_seen WHERE link_id = ?", (old["id"],))
+    c.execute("""INSERT INTO folder_links(folder, url, created) VALUES (?, ?, ?)
+                 ON CONFLICT(folder) DO UPDATE SET url = excluded.url""", (folder, url, db.now()))
+    c.commit()
+    return get(folder)
+
+
+def remove(folder: str) -> None:
+    c = db.conn()
+    link = get(folder)
+    if link:
+        c.execute("DELETE FROM link_seen WHERE link_id = ?", (link["id"],))
+        c.execute("DELETE FROM folder_links WHERE id = ?", (link["id"],))
+        c.commit()
+
+
+def relocate(old: str, new: str) -> None:
+    """A linked folder (or one above it) was renamed or moved: its link goes with it."""
+    c = db.conn()
+    like = db.like_escape(old) + "/%"
+    c.execute("""UPDATE folder_links SET folder = CASE WHEN folder = ? THEN ? ELSE ? || substr(folder, ?) END
+                 WHERE folder = ? OR folder LIKE ? ESCAPE '\\'""",
+              (old, new, new + "/", len(old) + 2, old, like))
+    c.commit()
+
+
+def check(folder: str) -> dict:
+    """Read the link's song list and queue the songs the folder doesn't have yet."""
+    link = get(folder)
+    if not link:
+        raise ValueError("this folder has no YouTube link")
+    dest = resolve_folder(folder)
+    if not dest.is_dir():  # deleted or moved outside Folio: don't recreate it
+        raise ValueError("the folder no longer exists")
+    entries = search(link["url"], source="video", url_limit=MAX_ENTRIES)
+    c = db.conn()
+    seen = {r["video_id"] for r in c.execute("SELECT video_id FROM link_seen WHERE link_id = ?", (link["id"],))}
+    have = folder_titles(dest, folder)
+    queued = already = 0
+    for e in entries:
+        if e["id"] in seen:
+            already += 1
+            continue
+        if norm(e["guess_title"]) in have:
+            already += 1
+            _remember(link["id"], e["id"])  # matched by name: no need to look at it again
+            continue
+        job = downloader.enqueue(e["url"], folder, label=e["title"], link_id=link["id"])
+        if job.status == "queued":
+            queued += 1
+    result = {"found": len(entries), "queued": queued, "already": already}
+    c.execute("UPDATE folder_links SET last_check = ?, last_result = ? WHERE id = ?",
+              (db.now(), json.dumps(result), link["id"]))
+    c.commit()
+    log.info("checked %s: %s", folder or "(top level)", result)
+    return result
+
+
+def _remember(link_id: int, video_id: str) -> None:
+    c = db.conn()
+    c.execute("INSERT OR IGNORE INTO link_seen(link_id, video_id) VALUES (?, ?)", (link_id, video_id))
+    c.commit()
+
+
+def _after_download(job: Job) -> None:
+    """A linked folder's download is saved, or skipped as already there: don't fetch it again."""
+    if job.link_id and job.video_id and job.status in ("done", "skipped"):
+        if db.conn().execute("SELECT 1 FROM folder_links WHERE id = ?", (job.link_id,)).fetchone():
+            _remember(job.link_id, job.video_id)
+
+
+downloader.on_finish = _after_download

@@ -1,0 +1,423 @@
+import hashlib
+import os
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+PASSWORD = "s3cret"
+
+
+def make_audio(path: Path, title: str, artist: str, album: str, fmt: str = "mp3") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    codec = {"mp3": ["-c:a", "libmp3lame", "-q:a", "0"], "flac": ["-c:a", "flac"]}[fmt]
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+         *codec, "-metadata", f"title={title}", "-metadata", f"artist={artist}",
+         "-metadata", f"album={album}", "-metadata", "track=1", str(path)],
+        check=True,
+    )
+
+
+@pytest.fixture(scope="session")
+def client(tmp_path_factory):
+    root = tmp_path_factory.mktemp("folio")
+    music, data = root / "music", root / "data"
+    make_audio(music / "Rock" / "Band A" / "song1.mp3", "First Song", "Band A", "Album A")
+    make_audio(music / "Rock" / "Band A" / "song2.mp3", "Second Song", "Band A", "Album A")
+    make_audio(music / "Bangla" / "gaan.flac", "Amar Gaan", "Shilpi", "Ekti Album", "flac")
+    make_audio(music / "loose.mp3", "Loose Track", "Nobody", "")
+    os.environ.update(MUSIC_DIR=str(music), DATA_DIR=str(data), FOLIO_USER="me",
+                      FOLIO_PASSWORD=PASSWORD, SCAN_INTERVAL="3600")
+    from fastapi.testclient import TestClient
+
+    from folio.main import app
+    from folio.scanner import scanner
+
+    with TestClient(app) as c:
+        scanner.scan()
+        scanner.read_pending_tags()
+        c.music = music
+        yield c
+
+
+def rest(client, method, **params):
+    salt = "abc123"
+    token = hashlib.md5((PASSWORD + salt).encode()).hexdigest()
+    q = {"u": "me", "t": token, "s": salt, "v": "1.16.1", "c": "test", "f": "json", **params}
+    r = client.get(f"/rest/{method}.view", params=q)
+    assert r.status_code == 200
+    return r
+
+
+def ok(client, method, **params):
+    body = rest(client, method, **params).json()["subsonic-response"]
+    assert body["status"] == "ok", body
+    return body
+
+
+def rescan(client, tags=True):
+    from folio.scanner import scanner
+
+    scanner.scan()
+    if tags:
+        scanner.read_pending_tags()
+
+
+def test_auth(client):
+    assert ok(client, "ping")["openSubsonic"] is True
+    r = client.get("/rest/ping", params={"u": "me", "p": "wrong", "f": "json"}).json()["subsonic-response"]
+    assert r["status"] == "failed" and r["error"]["code"] == 40
+    r = client.get("/rest/ping", params={"u": "me", "p": "enc:" + PASSWORD.encode().hex(), "f": "json"})
+    assert r.json()["subsonic-response"]["status"] == "ok"
+
+
+def test_xml_format(client):
+    salt = "x"
+    token = hashlib.md5((PASSWORD + salt).encode()).hexdigest()
+    r = client.get("/rest/getIndexes", params={"u": "me", "t": token, "s": salt, "c": "t", "v": "1.16.1"})
+    root = ET.fromstring(r.content)
+    ns = "{http://subsonic.org/restapi}"
+    assert root.attrib["status"] == "ok"
+    names = [a.attrib["name"] for a in root.iter(f"{ns}artist")]
+    assert names == ["Bangla", "Rock"]
+    assert [c.attrib["title"] for c in root.iter(f"{ns}child")] == ["Loose Track"]
+
+
+def test_folder_browsing_is_real_folders(client):
+    idx = ok(client, "getIndexes")["indexes"]
+    rock = next(a for i in idx["index"] for a in i["artist"] if a["name"] == "Rock")
+    d = ok(client, "getMusicDirectory", id=rock["id"])["directory"]
+    assert d["name"] == "Rock"
+    assert [c["title"] for c in d["child"]] == ["Band A"] and d["child"][0]["isDir"] is True
+    band = ok(client, "getMusicDirectory", id=d["child"][0]["id"])["directory"]
+    titles = [c["title"] for c in band["child"]]
+    assert titles == ["First Song", "Second Song"]
+    s = band["child"][0]
+    assert s["artist"] == "Band A" and s["suffix"] == "mp3" and s["path"] == "Rock/Band A/song1.mp3"
+    assert s["contentType"] == "audio/mpeg"
+
+
+def test_id3_views_and_search(client):
+    artists = ok(client, "getArtists")["artists"]
+    names = sorted(a["name"] for i in artists["index"] for a in i["artist"])
+    assert names == ["Band A", "Nobody", "Shilpi"]
+    albums = ok(client, "getAlbumList2", type="alphabeticalByName", size=50)["albumList2"]["album"]
+    album_a = next(a for a in albums if a["name"] == "Album A")
+    assert album_a["songCount"] == 2
+    full = ok(client, "getAlbum", id=album_a["id"])["album"]
+    assert len(full["song"]) == 2
+    res = ok(client, "search3", query="gaan")["searchResult3"]
+    assert [s["title"] for s in res["song"]] == ["Amar Gaan"]
+    everything = ok(client, "search3", query='""', songCount=100)["searchResult3"]
+    assert len(everything["song"]) == 4
+
+
+def test_stream_and_range(client):
+    song = ok(client, "search3", query="First")["searchResult3"]["song"][0]
+    r = rest(client, "stream", id=song["id"])
+    assert r.headers["content-type"] == "audio/mpeg" and len(r.content) == song["size"]
+    r = client.get("/rest/stream", params={"u": "me", "p": PASSWORD, "id": song["id"]},
+                   headers={"Range": "bytes=0-99"})
+    assert r.status_code == 206 and len(r.content) == 100
+    r = rest(client, "stream", id=song["id"], format="mp3", maxBitRate=64)
+    assert r.headers["content-type"] == "audio/mpeg" and len(r.content) > 1000
+
+
+def test_star_scrobble_playlist(client):
+    song = ok(client, "search3", query="Second")["searchResult3"]["song"][0]
+    ok(client, "star", id=song["id"])
+    assert [s["id"] for s in ok(client, "getStarred2")["starred2"]["song"]] == [song["id"]]
+    ok(client, "scrobble", id=song["id"])
+    assert ok(client, "getSong", id=song["id"])["song"]["playCount"] == 1
+    pl = ok(client, "createPlaylist", name="Mix", songId=song["id"])["playlist"]
+    assert pl["songCount"] == 1
+    lists = ok(client, "getPlaylists")["playlists"]["playlist"]
+    assert lists[0]["name"] == "Mix"
+
+
+def test_cover_art_from_folder_image(client):
+    from PIL import Image
+
+    Image.new("RGB", (300, 300), "red").save(client.music / "Rock" / "Band A" / "cover.jpg")
+    rescan(client)
+    song = ok(client, "search3", query="First")["searchResult3"]["song"][0]
+    r = rest(client, "getCoverArt", id=song["coverArt"], size=100)
+    assert r.headers["content-type"] == "image/jpeg"
+
+
+def auth():
+    return ("me", PASSWORD)
+
+
+def test_web_requires_login(client):
+    assert client.get("/api/status").status_code == 401
+    assert client.get("/").status_code == 401
+    assert client.get("/", auth=auth()).status_code == 200
+
+
+def test_file_manager_move_keeps_stars(client):
+    song = ok(client, "search3", query="Second")["searchResult3"]["song"][0]
+    a = auth()
+    assert client.post("/api/mkdir", json={"path": "Favourites/2026"}, auth=a).status_code == 200
+    r = client.post("/api/move", json={"paths": ["Rock/Band A/song2.mp3"], "dest": "Favourites/2026"}, auth=a)
+    assert r.json()["moved"] == ["Favourites/2026/song2.mp3"]
+    rescan(client)
+    moved = ok(client, "getSong", id=song["id"])["song"]  # same id after the move
+    assert moved["path"] == "Favourites/2026/song2.mp3" and moved.get("starred")
+    listing = client.get("/api/list", params={"path": "Favourites/2026"}, auth=a).json()
+    assert listing["entries"][0]["track"]["title"] == "Second Song"
+
+
+def test_rename_folder_and_trash_restore(client):
+    a = auth()
+    r = client.post("/api/rename", json={"path": "Bangla", "name": "Bengali"}, auth=a)
+    assert r.json()["path"] == "Bengali"
+    rescan(client)
+    names = [x["name"] for i in ok(client, "getIndexes")["indexes"]["index"] for x in i["artist"]]
+    assert "Bengali" in names and "Bangla" not in names
+
+    assert client.post("/api/delete", json={"paths": ["loose.mp3"]}, auth=a).status_code == 200
+    rescan(client)
+    assert ok(client, "getIndexes")["indexes"]["child"] == []
+    items = client.get("/api/trash", auth=a).json()["items"]
+    assert [i["original"] for i in items] == ["loose.mp3"]
+    client.post("/api/trash/restore", json={"paths": [items[0]["id"]]}, auth=a)
+    assert (client.music / "loose.mp3").exists()
+
+
+def test_path_traversal_blocked(client):
+    a = auth()
+    assert client.get("/api/list", params={"path": "../"}, auth=a).status_code == 400
+    assert client.post("/api/mkdir", json={"path": "../evil"}, auth=a).status_code == 400
+    assert client.post("/api/move", json={"paths": ["loose.mp3"], "dest": "/etc"}, auth=a).status_code in (400, 404)
+
+
+def test_upload_and_tags(client):
+    a = auth()
+    src = client.music.parent / "upload.mp3"
+    make_audio(src, "Uploaded", "Someone", "X")
+    with src.open("rb") as f:
+        r = client.post("/api/upload", data={"path": "Rock"}, files=[("files", ("upload.mp3", f, "audio/mpeg"))], auth=a)
+    assert r.json()["saved"] == ["Rock/upload.mp3"]
+    r = client.post("/api/tags", json={"path": "Rock/upload.mp3", "title": "Renamed Title", "genre": "Rock"}, auth=a)
+    assert r.status_code == 200
+    assert client.get("/api/tags", params={"path": "Rock/upload.mp3"}, auth=a).json()["title"] == "Renamed Title"
+    rescan(client)
+    assert ok(client, "search3", query="Renamed")["searchResult3"]["song"][0]["genre"] == "Rock"
+
+
+def test_scan_opens_each_new_file_once(client, monkeypatch):
+    import builtins
+
+    from folio import scanner as sc
+
+    src = client.music / "OpenCount"
+    for i in range(5):
+        make_audio(src / f"t{i}.mp3", f"Count {i}", "Counter", "Opens")
+    opened = []
+    real_open = builtins.open
+
+    def counting_open(file, *a, **k):
+        if str(file).endswith(".mp3"):
+            opened.append(str(file))
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    rescan(client)
+    monkeypatch.undo()
+    new = [f for f in opened if "/OpenCount/" in f]
+    assert sorted(new) == sorted(str(src / f"t{i}.mp3") for i in range(5))  # once each
+    res = ok(client, "search3", query="Count", songCount=10)["searchResult3"]["song"]
+    assert len([s for s in res if s["album"] == "Opens"]) == 5
+
+
+def test_files_are_listed_before_tags_are_read(client, monkeypatch):
+    import threading
+
+    from folio import scanner as sc
+
+    gate = threading.Event()  # hold the background tag reader until we've looked
+    real = sc._safe_read
+    monkeypatch.setattr(sc, "_safe_read", lambda p: (gate.wait(10), real(p))[1])
+    make_audio(client.music / "Quick" / "Some Band - Fast Song.mp3", "Real Title", "Real Band", "Real Album")
+    rescan(client, tags=False)
+    idx = ok(client, "getIndexes")["indexes"]
+    quick = next(a for i in idx["index"] for a in i["artist"] if a["name"] == "Quick")
+    song = ok(client, "getMusicDirectory", id=quick["id"])["directory"]["child"][0]
+    assert (song["title"], song["artist"]) == ("Fast Song", "Some Band")  # guessed from the file name
+    assert rest(client, "stream", id=song["id"]).status_code == 200      # already playable
+    assert ok(client, "getScanStatus")["scanStatus"]["scanning"] is True
+    gate.set()
+    sc.scanner.read_pending_tags()
+    song = ok(client, "getSong", id=song["id"])["song"]
+    assert (song["title"], song["artist"], song["album"]) == ("Real Title", "Real Band", "Real Album")
+    assert song["duration"] == 3
+
+
+def test_file_actions_work_while_tags_are_read(client, monkeypatch):
+    import threading
+
+    from folio import scanner as sc
+
+    make_audio(client.music / "Slow" / "slow.mp3", "Slow", "Slow", "Slow")
+    rescan(client, tags=False)
+    gate = threading.Event()
+    real = sc._safe_read
+    monkeypatch.setattr(sc, "_safe_read", lambda p: (gate.wait(10), real(p))[1])
+    reader = threading.Thread(target=sc.scanner.read_pending_tags)
+    reader.start()
+    try:
+        r = client.post("/api/mkdir", json={"path": "MadeDuringTags"}, auth=auth())  # would hang if locked
+        assert r.status_code == 200
+    finally:
+        gate.set()
+        reader.join(15)
+    assert not reader.is_alive()
+    assert ok(client, "search3", query="Slow")["searchResult3"]["song"][0]["artist"] == "Slow"
+
+
+def test_guess_from_filename():
+    from folio.scanner import guess_from_filename as g
+
+    assert g("Coldplay - Yellow") == ("Coldplay", "Yellow")
+    assert g("01 - Yellow") == (None, "Yellow")
+    assert g("03. Artist - Title") == ("Artist", "Title")
+    assert g("50 Cent - In da Club") == ("50 Cent", "In da Club")
+    assert g("Just A Title") == (None, "Just A Title")
+
+
+def test_folder_counts_come_from_library(client):
+    rescan(client)
+    root = client.get("/api/list", auth=auth()).json()["entries"]
+    rock = next(e for e in root if e["name"] == "Rock")
+    on_disk = [x for x in (client.music / "Rock").iterdir()
+               if not x.name.startswith(".") and (x.is_dir() or x.suffix == ".mp3")]
+    assert rock["type"] == "dir" and rock["count"] == len(on_disk)
+    client.post("/api/mkdir", json={"path": "BrandNew"}, auth=auth())
+    from folio.scanner import scanner
+    with scanner.lock:  # list before the rescan runs: no count yet, but still listed
+        entry = next(e for e in client.get("/api/list", auth=auth()).json()["entries"] if e["name"] == "BrandNew")
+    assert entry["type"] == "dir"
+
+
+def test_library_find_folders_and_songs(client):
+    rescan(client)
+    (client.music / "Rock" / "Live 100%_Set").mkdir(exist_ok=True)
+    rescan(client)
+    find = lambda q: client.get("/api/find", params={"q": q}, auth=auth()).json()
+    r = find("rock")  # folder by name, any case
+    rock = next(e for e in r["entries"] if e["type"] == "dir" and e["path"] == "Rock")
+    assert rock["dir"] == "" and rock["count"] >= 1
+    assert not [e for e in find("ROCK")["entries"] if e["type"] == "file"]  # songs in Rock/ don't match by folder
+    songs = [e for e in find("song")["entries"] if e["type"] == "file"]
+    assert "Rock/Band A/song1.mp3" in {e["path"] for e in songs}  # (other tests move song2 around)
+    assert all("song" in (e["name"] + " " + (e["track"]["title"] or "")).lower() for e in songs)
+    assert all(e["track"]["title"] and e["dir"] == e["path"].rsplit("/", 1)[0] for e in songs)
+    # every word must match, in any field (title + artist here)
+    t = songs[0]["track"]
+    both = find(f"{t['title'].split()[0]} {t['artist'].split()[0]}")["entries"]
+    assert any(e["path"] == songs[0]["path"] for e in both)
+    assert find(f"{t['title']} zzznomatch")["entries"] == []
+    # % and _ are literal, not wildcards
+    assert [e["path"] for e in find("100%_")["entries"]] == ["Rock/Live 100%_Set"]
+    assert find("0%x")["entries"] == []
+    assert find("   ")["entries"] == []
+    assert client.get("/api/find", params={"q": "rock"}).status_code == 401
+
+
+def test_name_matching_ignores_youtube_noise():
+    from folio.names import norm
+
+    assert norm("Tum Hi Ho (Official Video)") == norm("tum hi ho") == norm("TUM HI HO [HD] | Lyrics")
+    assert norm("Kesariya (From \"Brahmastra\")") == norm("Kesariya")
+    assert norm("Song (feat. X & Y)") == norm("Song ft. Z") == "song"
+    assert norm("আমার সোনার বাংলা (Official Audio)") == "আমার সোনার বাংলা"
+    assert norm("Live in Paris (Live)") != norm("Live in Paris")  # a live version is a different song
+
+
+def test_search_marks_songs_already_in_library(client, monkeypatch):
+    rescan(client)
+    from folio import webapi
+
+    fake = [{"id": "aaaaaaaaaaa", "url": "u1", "title": "Band A - First Song (Official Video)",
+             "guess_title": "First Song", "guess_artist": "Band A", "channel": "x", "duration": 1, "thumbnail": ""},
+            {"id": "bbbbbbbbbbb", "url": "u2", "title": "Something New", "guess_title": "Something New",
+             "guess_artist": None, "channel": "x", "duration": 1, "thumbnail": ""},
+            {"id": "ccccccccccc", "url": "u3", "title": "First Song", "guess_title": "First Song",
+             "guess_artist": "Other Band", "channel": "x", "duration": 1, "thumbnail": ""}]
+    monkeypatch.setattr(webapi, "search", lambda q, source: [dict(r) for r in fake])
+    res = client.get("/api/search", params={"q": "x"}, auth=auth()).json()["results"]
+    assert res[0]["in_library"] and res[0]["in_library"].endswith("song1.mp3")
+    assert res[1]["in_library"] is None
+    assert res[2]["in_library"] is None  # same title, different artist
+
+
+def test_download_skips_a_song_the_folder_already_has(client, monkeypatch):
+    rescan(client)
+    from folio import downloader as dl
+
+    calls = []
+
+    class FakeYDL:
+        def __init__(self, opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def extract_info(self, url, download=False):
+            return {"id": "ddddddddddd", "title": "Band A - First Song (Official Video)", "channel": "Band A"}
+        def process_ie_result(self, info, download=True):
+            calls.append(info["id"])
+            raise RuntimeError("stop here: the audio download is not part of this test")
+
+    monkeypatch.setattr(dl.yt_dlp, "YoutubeDL", FakeYDL)
+    job = dl.Job(url="https://youtu.be/ddddddddddd", folder="Rock/Band A")
+    if not (client.music / "Rock/Band A/song1.mp3").exists():
+        pytest.skip("another test moved song1")
+    dl.downloader._run(job)
+    assert job.status == "skipped" and calls == []
+    # "Download anyway" goes ahead
+    job.force = True
+    with pytest.raises(RuntimeError):
+        dl.downloader._run(job)
+    assert calls == ["ddddddddddd"]
+    # a different song into the same folder goes ahead too
+    job2 = dl.Job(url="https://youtu.be/eeeeeeeeeee", folder="Rock/Band A")
+    monkeypatch.setattr(FakeYDL, "extract_info", lambda self, url, download=False: {"id": "eeeeeeeeeee", "title": "Brand New Song"})
+    with pytest.raises(RuntimeError):
+        dl.downloader._run(job2)
+    assert calls == ["ddddddddddd", "eeeeeeeeeee"] and not dl.downloader.claims
+
+
+def test_linked_folder_check_queues_only_new_songs(client, monkeypatch):
+    rescan(client)
+    from folio import links
+    from folio.downloader import downloader
+
+    client.post("/api/mkdir", json={"path": "Linked"}, auth=auth())
+    make_audio(client.music / "Linked" / "Singer - Have It.mp3", "Have It", "Singer", "")
+    rescan(client)
+    r = client.post("/api/links", json={"folder": "Linked", "url": "https://example.com/x"}, auth=auth())
+    assert r.status_code == 400  # YouTube links only
+    r = client.post("/api/links", json={"folder": "Linked", "url": "https://music.youtube.com/playlist?list=PLx"}, auth=auth())
+    assert r.status_code == 200 and r.json()["folder"] == "Linked"
+
+    entries = [{"id": f"{c * 11}", "url": f"https://youtu.be/{c * 11}", "title": t, "guess_title": g}
+               for c, t, g in (("f", "Singer - Have It (Official Video)", "Have It"),
+                               ("g", "Singer - Brand New", "Brand New"),
+                               ("h", "Singer - Deleted Before", "Deleted Before"))]
+    monkeypatch.setattr(links, "search", lambda url, source, url_limit: entries)
+    queued = []
+    monkeypatch.setattr(downloader, "enqueue", lambda url, folder, **kw: queued.append((url, folder, kw["link_id"]))
+                        or type("J", (), {"status": "queued"})())
+    links._remember(links.get("Linked")["id"], "h" * 11)  # downloaded once, then deleted by the user
+    res = client.post("/api/links/check", json={"folder": "Linked"}, auth=auth()).json()
+    assert res == {"found": 3, "queued": 1, "already": 2}
+    assert [q[0] for q in queued] == ["https://youtu.be/" + "g" * 11]
+
+    # the link follows the folder when it's renamed, and shows in the folder listing
+    client.post("/api/rename", json={"path": "Linked", "name": "Linked2"}, auth=auth())
+    listing = client.get("/api/list", params={"path": "Linked2"}, auth=auth()).json()
+    assert listing["link"]["url"].endswith("list=PLx") and listing["link"]["last_result"]["queued"] == 1
+    assert client.post("/api/links/remove", json={"folder": "Linked2"}, auth=auth()).status_code == 200
+    assert client.get("/api/list", params={"path": "Linked2"}, auth=auth()).json()["link"] is None

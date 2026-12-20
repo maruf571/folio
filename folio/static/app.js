@@ -1,0 +1,1103 @@
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+const state = {
+  path: "",
+  find: "",        // library search text; while set, the table shows search results
+  findMore: false,
+  entries: [],
+  selected: new Set(),
+  folders: [],
+  results: [],
+  jobsTimer: null,
+  lastJobsDone: 0,
+  trashSelected: new Set(),
+};
+
+// ------------------------------------------------------------------ helpers
+
+async function api(path, opts = {}) {
+  const init = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (opts.json !== undefined) {
+    init.method = init.method || "POST";
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(opts.json);
+  }
+  // location.origin never carries user:pass@, which fetch() refuses.
+  const res = await fetch(new URL(path, location.origin), init);
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).detail || msg; } catch {}
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return res.json();
+}
+
+function toast(msg, isError = false) {
+  const el = document.createElement("div");
+  el.className = "toast" + (isError ? " error" : "");
+  el.textContent = msg;
+  $("#toasts").append(el);
+  setTimeout(() => el.remove(), isError ? 6000 : 3000);
+}
+
+async function guard(fn) {
+  try { return await fn(); } catch (e) { toast(e.message, true); }
+}
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const enc = encodeURIComponent;
+
+function fmtDuration(sec) {
+  if (!sec) return "";
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : m) + ":" + String(s).padStart(2, "0");
+}
+
+function fmtSize(b) {
+  if (b == null) return "";
+  if (b < 1024) return b + " B";
+  if (b < 1024 ** 2) return (b / 1024).toFixed(0) + " KB";
+  if (b < 1024 ** 3) return (b / 1024 ** 2).toFixed(1) + " MB";
+  return (b / 1024 ** 3).toFixed(2) + " GB";
+}
+
+const folderLabel = (p) => (p === "" ? "Music (top level)" : p);
+const icon = (id) => `<svg class="i"><use href="#i-${id}"/></svg>`;
+const coverUrl = (path, size) => `/api/cover?path=${enc(path)}&size=${size}`;
+const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
+
+function fmtLong(sec) {  // "38 min", "2 h 05 min"
+  if (!sec) return "";
+  const m = Math.round(sec / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+}
+
+// Pressing Enter submits a form with its *first* button, which in these dialogs is Cancel.
+// Make Cancel a plain button so Enter means OK.
+$$("dialog button[value=cancel]").forEach((b) => {
+  b.type = "button";
+  b.addEventListener("click", () => b.closest("dialog").close("cancel"));
+});
+
+function openDialog(dlg) {
+  return new Promise((resolve) => {
+    dlg.returnValue = "";
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"), { once: true });
+    dlg.showModal();
+  });
+}
+
+async function askName(title, initial = "") {
+  $("#dlg-name-title").textContent = title;
+  const input = $("#dlg-name-input");
+  input.value = initial;
+  const p = openDialog($("#dlg-name"));
+  input.focus();
+  const dot = initial.lastIndexOf(".");
+  input.setSelectionRange(0, dot > 0 ? dot : initial.length);
+  return (await p) ? input.value.trim() : null;
+}
+
+async function confirmBox(title, text, okLabel = "OK") {
+  $("#dlg-confirm-title").textContent = title;
+  $("#dlg-confirm-text").textContent = text;
+  $("#dlg-confirm-ok").textContent = okLabel;
+  return openDialog($("#dlg-confirm"));
+}
+
+// ------------------------------------------------------------------ tabs & status
+
+function showView(name) {
+  document.body.dataset.view = name;
+  $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+  if (name === "download") { loadFolders(); pollJobs(); }
+  if (name === "trash") loadTrash();
+  if (name === "library") refreshList();
+  history.replaceState(null, "", name === "library" ? `#/${state.path}` : `#${name}`);
+}
+
+$$(".tab").forEach((t) => t.addEventListener("click", () => showView(t.dataset.view)));
+
+async function refreshStatus() {
+  try {
+    const s = await api("/api/status");
+    const n = (x, w) => `${x.toLocaleString()} ${w}${x === 1 ? "" : "s"}`;
+    $("#status-text").textContent = `${n(s.tracks, "song")} · ${n(Math.max(0, s.folders - 1), "folder")}` + (s.scanning ? " · listing files…" : "")
+      + (s.tags_pending ? ` · reading tags (${s.tags_pending.toLocaleString()} left)` : "");
+  } catch {}
+}
+$("#btn-scan").addEventListener("click", () => guard(async () => {
+  await api("/api/scan", { method: "POST" });
+  toast("Rescan started");
+  setTimeout(refreshStatus, 2500);
+}));
+
+// ------------------------------------------------------------------ library
+
+async function loadDir(path) {
+  if (state.find) { state.find = ""; $("#lib-find").value = ""; }
+  const loading = setTimeout(() => {  // only for slow loads, so fast ones don't flicker
+    $("#empty-folder").hidden = true;
+    $("#file-rows").innerHTML = `<tr><td colspan="4" class="empty">Loading…</td></tr>`;
+  }, 300);
+  await guard(async () => {
+    const data = await api(`/api/list?path=${enc(path)}`);
+    state.path = data.path;
+    state.entries = data.entries;
+    state.art = data.art;
+    state.link = data.link;
+    state.selected.clear();
+    renderCrumbs();
+    renderRows();
+    if ($("#view-library").classList.contains("active")) history.replaceState(null, "", `#/${state.path}`);
+  });
+  clearTimeout(loading);
+}
+
+let findTimer = null, findSeq = 0;
+
+async function runFind() {
+  const q = state.find, seq = ++findSeq;
+  await guard(async () => {
+    const data = await api(`/api/find?q=${enc(q)}`);
+    if (seq !== findSeq || state.find !== q) return;  // a newer search is under way
+    state.entries = data.entries;
+    state.findMore = data.more;
+    state.selected.clear();
+    renderCrumbs();
+    renderRows();
+  });
+}
+
+// Reload whatever the table shows: the search results, or the current folder.
+function refreshList() {
+  return state.find ? runFind() : loadDir(state.path);
+}
+
+$("#lib-find").addEventListener("input", (e) => {
+  clearTimeout(findTimer);
+  const q = e.target.value.trim();
+  if (!q) {  // cleared: back to the folder
+    if (state.find) { state.find = ""; findSeq++; loadDir(state.path); }
+    return;
+  }
+  findTimer = setTimeout(() => { state.find = q; runFind(); }, 250);
+});
+$("#lib-find").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && e.target.value) { e.target.value = ""; e.target.dispatchEvent(new Event("input")); }
+});
+
+function fmtAgo(iso) {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function linkSummary(r) {
+  if (!r) return "";
+  return `${r.queued ? `${plural(r.queued, "new song")} downloaded` : "no new songs"} · ${r.already} already had`;
+}
+
+function renderLink() {
+  const link = state.find ? null : state.link;
+  $("#link-bar").hidden = !link;
+  $("#btn-link").hidden = !!state.find || !!link;
+  if (!link) return;
+  const a = $("#link-url");
+  a.href = link.url;
+  a.textContent = link.url.replace(/^https?:\/\/(www\.)?/, "");
+  $("#link-status").textContent = link.last_check
+    ? `Checked ${fmtAgo(link.last_check)}: ${linkSummary(link.last_result)}` : "Not checked yet";
+}
+
+async function editLink() {
+  const input = $("#dlg-link-url");
+  input.value = state.link?.url || "";
+  const p = openDialog($("#dlg-link"));
+  input.focus();
+  if (!(await p) || !input.value.trim()) return;
+  await guard(async () => {
+    state.link = await api("/api/links", { json: { folder: state.path, url: input.value.trim() } });
+    renderLink();
+    toast("Folder linked. Use Check for new songs to download what's missing.");
+  });
+}
+
+async function checkLink(folder) {
+  const r = await api("/api/links/check", { json: { folder } });
+  pollJobs();
+  return r;
+}
+
+$("#btn-link").addEventListener("click", editLink);
+$("#btn-link-edit").addEventListener("click", editLink);
+$("#btn-link-remove").addEventListener("click", async () => {
+  if (!(await confirmBox("Unlink this folder?", "The songs stay. Folio just stops checking the YouTube link for new ones.", "Unlink"))) return;
+  await guard(async () => {
+    await api("/api/links/remove", { json: { folder: state.path } });
+    state.link = null;
+    renderLink();
+  });
+});
+$("#btn-link-check").addEventListener("click", async () => {
+  const btn = $("#btn-link-check");
+  btn.disabled = true;
+  btn.textContent = "Checking…";
+  await guard(async () => {
+    const r = await checkLink(state.path);
+    toast(r.queued ? `${plural(r.queued, "new song")} queued · see the Download tab` : `No new songs (${r.already} already had)`);
+    state.link = { ...state.link, last_check: new Date().toISOString(), last_result: r };
+    renderLink();
+  });
+  btn.disabled = false;
+  btn.textContent = "Check for new songs";
+});
+
+function renderCrumbs() {
+  renderLink();
+  const nav = $("#crumbs");
+  if (state.find) {
+    $("#lib-title").textContent = `Results for “${state.find}”`;
+    const here = state.path ? state.path.split("/").pop() : "Music";
+    nav.innerHTML = `<a href="#/${esc(state.path)}" data-path="${esc(state.path)}">← Back to ${esc(here)}</a>`;
+  } else {
+    const parts = state.path ? state.path.split("/") : [];
+    $("#lib-title").textContent = parts.length ? parts[parts.length - 1] : "Music";
+    document.title = parts.length ? `${parts[parts.length - 1]} · Folio` : "Folio";
+    const links = [];
+    let acc = "";
+    if (parts.length) links.push(`<a href="#/" data-path="">Music</a>`);
+    for (const part of parts.slice(0, -1)) {
+      acc = acc ? `${acc}/${part}` : part;
+      links.push(`<a href="#/${esc(acc)}" data-path="${esc(acc)}">${esc(part)}</a>`);
+    }
+    nav.innerHTML = links.join(`<span class="slash">/</span>`);
+  }
+  $$("#crumbs a").forEach((a) => {
+    a.addEventListener("click", (e) => { e.preventDefault(); loadDir(a.dataset.path); });
+    makeDropTarget(a, a.dataset.path);
+  });
+}
+
+// A folder of songs with cover art (and no subfolders) is shown like an album:
+// big cover, numbered track list.
+function albumInfo() {
+  if (state.find || state.entries.some((e) => e.type === "dir")) return null;
+  const songs = state.entries.filter(isAudio);
+  const withArt = songs.find((e) => e.track?.has_art);  // the cover comes from the songs' own metadata
+  if (!withArt) return null;
+  const common = (key) => {
+    const vals = new Set(songs.map((e) => e.track?.[key]).filter(Boolean));
+    return vals.size === 1 ? [...vals][0] : null;
+  };
+  const artist = common("album_artist") || common("artist")
+    || (songs.some((e) => e.track?.artist) ? "Various artists" : "");
+  return { songs, artist, album: common("album"), year: common("year"), cover: withArt.path };
+}
+
+function renderRows() {
+  const album = albumInfo();
+  if (album && album.songs.every((e) => e.track?.track_no)) {  // play order = track order
+    const key = (e) => (isAudio(e) ? [e.track.disc_no || 1, e.track.track_no] : [1e9, 0]);
+    state.entries.sort((a, b) => {
+      const ka = key(a), kb = key(b);
+      return ka[0] - kb[0] || ka[1] - kb[1] || a.name.localeCompare(b.name);
+    });
+  }
+  $("#lib-body").classList.toggle("album", !!album);
+  $("#album-art").hidden = !album;
+  if (album) {
+    const img = $("#album-img");
+    const src = coverUrl(album.cover, 600);
+    if (img.getAttribute("src") !== src) img.src = src;
+    $("#album-caption").textContent = [album.album, album.year && `(${album.year})`].filter(Boolean).join(" ");
+  }
+
+  // summary line under the title
+  const dirs = state.entries.filter((e) => e.type === "dir").length;
+  const songs = state.entries.filter(isAudio);
+  const total = songs.reduce((n, e) => n + (e.track?.duration || 0), 0);
+  state.metaHtml = (state.find
+    ? [plural(state.entries.length, "result") + (state.findMore ? " (the first ones; add words to narrow down)" : "")]
+    : [album?.artist && `By <strong>${esc(album.artist)}</strong>`, album?.year,
+       dirs && plural(dirs, "folder"), songs.length && plural(songs.length, "song"), fmtLong(total)]
+  ).filter(Boolean).join(" · ");
+
+  const tbody = $("#file-rows");
+  tbody.innerHTML = "";
+  $("#empty-folder").hidden = state.entries.length > 0 || !!state.find;
+  $("#find-empty").hidden = state.entries.length > 0 || !state.find;
+  $("#find-empty").textContent = `No folders or songs match “${state.find}”.`;
+  let n = 0;
+  for (const e of state.entries) {
+    const tr = document.createElement("tr");
+    tr.dataset.path = e.path;
+    tr.draggable = true;
+    tr.className = e.type === "dir" ? "is-dir" : e.audio ? "is-song" : "is-file";
+    const t = e.track;
+    let lead, main, sub = "";
+    if (e.type === "dir") {
+      lead = `<span class="thumb folder">${icon("folder")}</span>`;  // folders: icon and name only
+      main = `<a href="#/${esc(e.path)}" class="open title">${esc(e.name)}</a>`;
+    } else if (e.audio) {
+      n += 1;
+      lead = album ? `<span class="num">${t?.track_no || n}</span>`
+        : t?.has_art ? `<img class="thumb" loading="lazy" src="${coverUrl(e.path, 96)}" alt="">`
+        : `<span class="thumb">${icon("note")}</span>`;
+      main = `<button class="play title" title="Play">${esc(t?.title || e.name)}</button>`;
+      const artist = t?.artist || "";
+      sub = album ? (artist && artist !== album.artist ? artist : "") : [artist, t?.album].filter(Boolean).join(" · ");
+    } else {
+      lead = `<span class="thumb">▢</span>`;
+      main = `<span class="title plain">${esc(e.name)}</span>`;
+      sub = fmtSize(e.size);
+    }
+    const where = state.find && e.dir !== undefined
+      ? `<a class="where" href="#/${esc(e.dir)}" data-path="${esc(e.dir)}">in ${esc(e.dir || "Music")}</a>` : "";
+    tr.innerHTML = `
+      <td class="c-check"><input type="checkbox" aria-label="Select ${esc(e.name)}"></td>
+      <td class="c-lead">${lead}</td>
+      <td class="c-name">${main}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}${where}</td>
+      <td class="c-num">${e.type === "dir" ? "" : fmtDuration(t?.duration)}</td>`;
+    if (e.type !== "dir") tr.title = `${e.name} · ${fmtSize(e.size)}`;
+    const cb = $("input", tr);
+    cb.addEventListener("change", () => toggleSelect(e.path, cb.checked));
+    tr.addEventListener("click", (ev) => {
+      if (ev.target.closest("input, a, button")) return;
+      toggleSelect(e.path, !state.selected.has(e.path));
+    });
+    $(".open", tr)?.addEventListener("click", (ev) => { ev.preventDefault(); loadDir(e.path); });
+    $(".where", tr)?.addEventListener("click", (ev) => { ev.preventDefault(); loadDir(e.dir); });
+    $(".play", tr)?.addEventListener("click", () => playList(state.entries, e));  // this song, then the rest
+    tr.addEventListener("dragstart", (ev) => {
+      if (!state.selected.has(e.path)) { clearSelection(); toggleSelect(e.path, true); }
+      ev.dataTransfer.setData("application/x-folio-paths", JSON.stringify([...state.selected]));
+      ev.dataTransfer.effectAllowed = "move";
+    });
+    if (e.type === "dir") makeDropTarget(tr, e.path);
+    tbody.append(tr);
+  }
+  $("#lib-body").scrollTop = 0;
+  updateActions();
+  markPlayingRow();
+}
+
+function clearSelection() {
+  state.selected.clear();
+  $$("#file-rows tr").forEach((tr) => { tr.classList.remove("selected"); $("input", tr).checked = false; });
+}
+
+function toggleSelect(path, on) {
+  on ? state.selected.add(path) : state.selected.delete(path);
+  const tr = $(`#file-rows tr[data-path="${CSS.escape(path)}"]`);
+  if (tr) { tr.classList.toggle("selected", on); $("input", tr).checked = on; }
+  updateActions();
+}
+
+$("#check-all").addEventListener("change", (e) => {
+  const on = e.target.checked;  // read once: toggleSelect() updates this checkbox as it goes
+  state.entries.forEach((x) => toggleSelect(x.path, on));
+});
+
+function selectedEntries() {
+  return state.entries.filter((e) => state.selected.has(e.path));
+}
+
+function updateActions() {
+  const sel = selectedEntries();
+  $$("#view-library [data-needs]").forEach((b) => {
+    const need = b.dataset.needs;
+    b.disabled = need === "1" ? sel.length !== 1 : need === "1+" ? sel.length < 1 : !(sel.length === 1 && sel[0].audio);
+  });
+  const all = $("#check-all");
+  all.checked = state.entries.length > 0 && sel.length === state.entries.length;
+  all.indeterminate = sel.length > 0 && !all.checked;
+  all.disabled = !state.entries.length;
+  const selAudio = sel.filter(isAudio).length;
+  const anyAudio = state.entries.some(isAudio);
+  $("#btn-play").disabled = !anyAudio;
+  $("#btn-play span").textContent = selAudio ? `Play ${selAudio}` : state.find ? "Play results" : "Play all";
+  $("#btn-enqueue").disabled = !anyAudio;
+  $("#btn-enqueue span").textContent = selAudio ? `Queue ${selAudio}` : "Queue all";
+  // New folder and upload go into the current folder, which a results list doesn't have.
+  $("#btn-mkdir").disabled = !!state.find;
+  $("label[for=upload-input]").classList.toggle("disabled", !!state.find);
+  $(".selbar").classList.toggle("has-sel", sel.length > 0);
+  $("#lib-meta").innerHTML = sel.length ? `<strong>${sel.length} selected</strong>` : (state.metaHtml || "");
+}
+
+function makeDropTarget(el, destPath) {
+  el.addEventListener("dragover", (ev) => {
+    if (!ev.dataTransfer.types.includes("application/x-folio-paths")) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    el.classList.add("drop-target");
+  });
+  el.addEventListener("dragleave", () => el.classList.remove("drop-target"));
+  el.addEventListener("drop", (ev) => {
+    const raw = ev.dataTransfer.getData("application/x-folio-paths");
+    el.classList.remove("drop-target");
+    if (!raw) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const paths = JSON.parse(raw).filter((p) => p !== destPath);
+    if (paths.length) moveTo(paths, destPath);
+  });
+}
+
+async function moveTo(paths, dest) {
+  await guard(async () => {
+    const r = await api("/api/move", { json: { paths, dest } });
+    if (r.moved.length) toast(`Moved ${r.moved.length} item${r.moved.length === 1 ? "" : "s"} to ${folderLabel(dest)}`);
+    r.errors.forEach((e) => toast(e, true));
+    await refreshList();
+  });
+}
+
+$("#btn-mkdir").addEventListener("click", async () => {
+  const name = await askName("New folder");
+  if (!name) return;
+  await guard(async () => {
+    await api("/api/mkdir", { json: { path: state.path ? `${state.path}/${name}` : name } });
+    await refreshList();
+  });
+});
+
+$("#btn-rename").addEventListener("click", async () => {
+  const [e] = selectedEntries();
+  const name = await askName(`Rename "${e.name}"`, e.name);
+  if (!name || name === e.name) return;
+  await guard(async () => {
+    await api("/api/rename", { json: { path: e.path, name } });
+    await refreshList();
+  });
+});
+
+$("#btn-delete").addEventListener("click", async () => {
+  const sel = selectedEntries();
+  const what = sel.length === 1 ? `"${sel[0].name}"` : `${sel.length} items`;
+  if (!(await confirmBox("Move to trash?", `${what} will be moved to the trash. You can restore it from the Trash tab.`, "Move to trash"))) return;
+  await guard(async () => {
+    await api("/api/delete", { json: { paths: sel.map((e) => e.path) } });
+    toast(`Moved ${what} to trash`);
+    await refreshList();
+  });
+});
+
+// Move dialog
+$("#btn-move").addEventListener("click", async () => {
+  const sel = selectedEntries();
+  await loadFolders();
+  const blocked = sel.filter((e) => e.type === "dir").map((e) => e.path);
+  const choices = state.folders.filter((f) => !blocked.some((b) => f === b || f.startsWith(b + "/")) && f !== state.path);
+  let chosen = null;
+  const list = $("#dlg-move-list");
+  const filter = $("#dlg-move-filter");
+  const okBtn = $("#dlg-move-ok");
+  const draw = () => {
+    const q = filter.value.toLowerCase();
+    list.innerHTML = "";
+    for (const f of choices.filter((x) => folderLabel(x).toLowerCase().includes(q))) {
+      const li = document.createElement("li");
+      li.textContent = folderLabel(f);
+      if (f === chosen) li.classList.add("chosen");
+      li.addEventListener("click", () => { chosen = f; okBtn.disabled = false; draw(); });
+      li.addEventListener("dblclick", () => { chosen = f; $("#dlg-move").close("ok"); });
+      list.append(li);
+    }
+  };
+  filter.value = "";
+  filter.oninput = draw;
+  okBtn.disabled = true;
+  draw();
+  if (await openDialog($("#dlg-move")) && chosen !== null) moveTo(sel.map((e) => e.path), chosen);
+});
+
+// Tag editor
+$("#btn-tags").addEventListener("click", async () => {
+  const [e] = selectedEntries();
+  const form = $("#dlg-tags form");
+  await guard(async () => {
+    const tags = await api(`/api/tags?path=${enc(e.path)}`);
+    $("#dlg-tags-file").textContent = e.path;
+    for (const [k, v] of Object.entries(tags)) if (form.elements[k]) form.elements[k].value = v;
+    if (!(await openDialog($("#dlg-tags")))) return;
+    const body = { path: e.path };
+    for (const k of Object.keys(tags)) body[k] = form.elements[k].value;
+    await api("/api/tags", { json: body });
+    toast("Tags saved");
+    setTimeout(refreshList, 2500);
+  });
+});
+
+// Upload: button and drag-and-drop from the desktop
+$("#upload-input").addEventListener("change", (e) => { uploadFiles([...e.target.files]); e.target.value = ""; });
+const zone = $("#drop-zone");
+zone.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  zone.classList.add("dragging-files");
+});
+zone.addEventListener("dragleave", (e) => { if (!zone.contains(e.relatedTarget)) zone.classList.remove("dragging-files"); });
+zone.addEventListener("drop", (e) => {
+  zone.classList.remove("dragging-files");
+  if (!e.dataTransfer.files.length) return;
+  e.preventDefault();
+  uploadFiles([...e.dataTransfer.files]);
+});
+
+async function uploadFiles(files) {
+  if (state.find) { toast("Open a folder first, then upload into it"); return; }
+  if (!files.length) return;
+  const fd = new FormData();
+  fd.append("path", state.path);
+  files.forEach((f) => fd.append("files", f));
+  toast(`Uploading ${files.length} file${files.length === 1 ? "" : "s"}…`);
+  await guard(async () => {
+    const r = await api("/api/upload", { method: "POST", body: fd });
+    toast(`Uploaded ${r.saved.length}` + (r.skipped.length ? `, skipped ${r.skipped.length} (not audio/image)` : ""));
+    await refreshList();
+  });
+}
+
+// ------------------------------------------------------------------ player & queue
+
+const player = { queue: [], order: [], pos: -1, shuffle: false };
+const audioEl = $("#audio");
+
+const isAudio = (e) => e.type === "file" && e.audio;
+const currentEntry = () => player.queue[player.order[player.pos]];
+
+function shuffled(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// Play order: queue indexes in order, or shuffled with the given song first.
+function buildOrder(startIdx) {
+  const idx = player.queue.map((_, i) => i);
+  if (player.shuffle) {
+    const rest = shuffled(idx.filter((i) => i !== startIdx));
+    player.order = [startIdx, ...rest];
+  } else {
+    player.order = idx;
+  }
+  player.pos = player.order.indexOf(startIdx);
+}
+
+function playList(entries, startEntry = null) {
+  const songs = entries.filter(isAudio);
+  if (!songs.length) return;
+  player.queue = songs.map((e) => ({ ...e }));
+  const startIdx = startEntry ? Math.max(0, songs.findIndex((e) => e.path === startEntry.path)) : 0;
+  buildOrder(player.shuffle && !startEntry ? Math.floor(Math.random() * songs.length) : startIdx);
+  playCurrent();
+}
+
+function enqueue(entries) {
+  const songs = entries.filter(isAudio);
+  if (!songs.length) return;
+  if (player.pos < 0) return playList(songs);
+  for (const e of songs) {
+    player.queue.push({ ...e });
+    player.order.push(player.queue.length - 1);
+  }
+  toast(`Added ${songs.length} song${songs.length === 1 ? "" : "s"} to the queue`);
+  renderQueue();
+}
+
+function playCurrent() {
+  const entry = currentEntry();
+  if (!entry) return;
+  audioEl.src = `/api/raw?path=${enc(entry.path)}`;
+  audioEl.play().catch(() => {});
+  $("#player").hidden = false;
+  document.body.classList.add("has-player");
+  const t = entry.track || {};
+  const title = t.title || entry.name;
+  const artist = t.artist || "";
+  $("#player-title").textContent = title;
+  $("#player-sub").textContent = [artist, t.album, t.year].filter(Boolean).join(" · ");
+  const art = $("#player-art");
+  const cover = t.has_art ? coverUrl(entry.path, 160) : "";
+  art.src = cover;
+  art.classList.toggle("none", !cover);
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title, artist, album: t.album || "",
+      artwork: cover ? [{ src: new URL(coverUrl(entry.path, 512), location.origin).href, sizes: "512x512", type: "image/jpeg" }] : [],
+    });
+  }
+  renderQueue();
+  markPlayingRow();
+}
+
+function step(delta) {
+  const next = player.pos + delta;
+  if (next < 0 || next >= player.order.length) {
+    if (delta > 0) { audioEl.pause(); toast("End of queue"); }
+    return;
+  }
+  player.pos = next;
+  playCurrent();
+}
+
+function previous() {
+  if (audioEl.currentTime > 3) audioEl.currentTime = 0;  // like most players: restart, then go back
+  else step(-1);
+}
+
+function stopPlayer() {
+  audioEl.pause();
+  audioEl.removeAttribute("src");
+  audioEl.load();
+  player.queue = []; player.order = []; player.pos = -1;
+  $("#player").hidden = true;
+  document.body.classList.remove("has-player");
+  $("#queue-panel").classList.remove("open");
+  renderQueue();
+  markPlayingRow();
+}
+
+function removeFromQueue(pos) {
+  const wasCurrent = pos === player.pos;
+  player.order.splice(pos, 1);
+  if (!player.order.length) return stopPlayer();
+  if (pos < player.pos) player.pos -= 1;
+  if (wasCurrent) {
+    player.pos = Math.min(pos, player.order.length - 1);
+    playCurrent();
+  } else {
+    renderQueue();
+  }
+}
+
+function renderQueue() {
+  const n = player.order.length;
+  $("#queue-count").textContent = n ? `${player.pos + 1} / ${n}` : "";
+  $("#player-prev").disabled = player.pos <= 0 && audioEl.currentTime <= 3;
+  $("#player-next").disabled = player.pos >= n - 1;
+  $("#queue-empty").hidden = n > 0;
+  $("#queue-clear").disabled = !n;
+  const list = $("#queue-list");
+  list.hidden = !n;
+  list.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  player.order.forEach((qi, pos) => {
+    const e = player.queue[qi];
+    const t = e.track || {};
+    const li = document.createElement("li");
+    li.className = pos === player.pos ? "current" : "";
+    li.innerHTML = `
+      <span class="q-mark">${pos === player.pos ? icon("play") : pos + 1}</span>
+      ${t.has_art ? `<img class="thumb" loading="lazy" src="${coverUrl(e.path, 96)}" alt="">` : `<span class="thumb">${icon("note")}</span>`}
+      <span class="q-text"><span class="q-title">${esc(t.title || e.name)}</span><span class="q-sub">${esc([t.artist, t.album].filter(Boolean).join(" – "))}</span></span>
+      <span class="q-dur">${fmtDuration(t.duration)}</span>
+      <button class="ghost q-remove" title="Remove from the queue" aria-label="Remove from the queue">${icon("x")}</button>`;
+    li.addEventListener("click", (ev) => {
+      if (ev.target.closest(".q-remove")) { removeFromQueue(pos); return; }
+      player.pos = pos;
+      playCurrent();
+    });
+    frag.append(li);
+  });
+  list.append(frag);
+  const cur = list.querySelector(".current");
+  if (cur) list.scrollTop = Math.max(0, cur.offsetTop - list.clientHeight / 3);
+}
+
+function markPlayingRow() {
+  const playing = player.pos >= 0 ? currentEntry()?.path : null;
+  $$("#file-rows tr").forEach((tr) => tr.classList.toggle("playing", tr.dataset.path === playing));
+}
+
+// --- player bar controls
+const seekEl = $("#p-seek"), volEl = $("#p-vol"), toggleBtn = $("#player-toggle");
+let seeking = false;
+
+function paintRange(el) {  // filled part of a slider, in the accent colour
+  el.style.setProperty("--p", `${(100 * (el.value - el.min)) / (el.max - el.min)}%`);
+}
+function syncPlayButton() {
+  const playing = !audioEl.paused;
+  $("use", toggleBtn).setAttribute("href", playing ? "#i-pause" : "#i-play");
+  toggleBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
+}
+audioEl.addEventListener("play", syncPlayButton);
+audioEl.addEventListener("pause", syncPlayButton);
+audioEl.addEventListener("ended", () => step(1));
+audioEl.addEventListener("error", () => {
+  if (player.pos < 0 || !audioEl.getAttribute("src")) return;
+  toast(`Can't play "${currentEntry()?.name}", skipping`, true);
+  setTimeout(() => step(1), 800);
+});
+audioEl.addEventListener("durationchange", () => {
+  $("#p-dur").textContent = fmtDuration(audioEl.duration) || "0:00";
+});
+audioEl.addEventListener("timeupdate", () => {
+  $("#player-prev").disabled = player.pos <= 0 && audioEl.currentTime <= 3;
+  if (seeking) return;
+  $("#p-cur").textContent = fmtDuration(audioEl.currentTime) || "0:00";
+  seekEl.value = audioEl.duration ? (1000 * audioEl.currentTime) / audioEl.duration : 0;
+  paintRange(seekEl);
+});
+seekEl.addEventListener("input", () => {
+  seeking = true;
+  paintRange(seekEl);
+  if (audioEl.duration) $("#p-cur").textContent = fmtDuration((seekEl.value / 1000) * audioEl.duration) || "0:00";
+});
+seekEl.addEventListener("change", () => {
+  if (audioEl.duration) audioEl.currentTime = (seekEl.value / 1000) * audioEl.duration;
+  seeking = false;
+});
+volEl.value = localStorage.getItem("folio.volume") ?? 1;
+audioEl.volume = Number(volEl.value);
+paintRange(volEl);
+volEl.addEventListener("input", () => {
+  audioEl.volume = Number(volEl.value);
+  localStorage.setItem("folio.volume", volEl.value);
+  paintRange(volEl);
+});
+toggleBtn.addEventListener("click", () => {
+  if (player.pos < 0) return;
+  audioEl.paused ? audioEl.play().catch(() => {}) : audioEl.pause();
+});
+document.addEventListener("keydown", (e) => {  // space: play / pause, unless typing
+  if (e.key !== " " || player.pos < 0 || e.target.closest("input, textarea, select, button, dialog")) return;
+  e.preventDefault();
+  toggleBtn.click();
+});
+$("#player-next").addEventListener("click", () => step(1));
+$("#player-prev").addEventListener("click", previous);
+$("#player-shuffle").addEventListener("click", () => {
+  player.shuffle = !player.shuffle;
+  $("#player-shuffle").setAttribute("aria-pressed", String(player.shuffle));
+  if (player.pos >= 0) buildOrder(player.order[player.pos]);  // keep the current song playing
+  renderQueue();
+});
+// The queue is docked beside the Library on wide screens; elsewhere it slides up on demand.
+$("#player-queue").addEventListener("click", () => $("#queue-panel").classList.toggle("open"));
+$("#queue-hide").addEventListener("click", () => $("#queue-panel").classList.remove("open"));
+$("#queue-clear").addEventListener("click", stopPlayer);
+$("#player-close").addEventListener("click", stopPlayer);
+
+if ("mediaSession" in navigator) {  // lock screen, headphones and keyboard media keys
+  navigator.mediaSession.setActionHandler("nexttrack", () => step(1));
+  navigator.mediaSession.setActionHandler("previoustrack", previous);
+}
+
+$("#btn-play").addEventListener("click", () => {
+  const sel = selectedEntries().filter(isAudio);
+  playList(sel.length ? sel : state.entries);
+});
+$("#btn-enqueue").addEventListener("click", () => {
+  const sel = selectedEntries().filter(isAudio);
+  enqueue(sel.length ? sel : state.entries);
+});
+
+// ------------------------------------------------------------------ downloads
+
+// Type-to-search folder picker on top of a (hidden) <select>, which keeps the value.
+// Matches any part of the path, every word; Enter or click picks; typing a path that
+// doesn't exist offers it as a new folder (downloads create it).
+function folderPicker(select) {
+  const box = document.createElement("div");
+  box.className = "fpick";
+  box.innerHTML = `<input type="search" class="fpick-input" autocomplete="off" spellcheck="false"
+      placeholder="Search folders…" aria-label="Folder" role="combobox" aria-expanded="false">
+    <ul class="fpick-list" role="listbox" hidden></ul>`;
+  select.after(box);
+  const input = $("input", box), list = $("ul", box);
+  let items = [], active = 0;
+
+  const label = () => folderLabel(select.value);
+  const show = () => { input.value = label(); };
+  const close = () => { list.hidden = true; input.setAttribute("aria-expanded", "false"); };
+  const options = () => [...select.options].map((o) => o.value);
+
+  function pick(value) {
+    if (![...select.options].some((o) => o.value === value)) {
+      select.append(new Option(`${folderLabel(value)} (new)`, value));
+    }
+    select.value = value;
+    select.dispatchEvent(new Event("change"));
+    show();
+    close();
+  }
+
+  function draw() {
+    const q = input.value.trim().toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
+    const all = options();
+    items = all.filter((f) => words.every((w) => folderLabel(f).toLowerCase().includes(w)));
+    // folders whose own name matches come first
+    const own = (f) => (f.split("/").pop() || "").toLowerCase();
+    items.sort((a, b) => (words.length && own(b).includes(words[words.length - 1])) - (words.length && own(a).includes(words[words.length - 1]))
+      || a.localeCompare(b));
+    const typed = input.value.trim().replace(/^\/+|\/+$/g, "").replace(/\/{2,}/g, "/");
+    const isNew = typed && !all.some((f) => f.toLowerCase() === typed.toLowerCase())
+      && !typed.split("/").some((part) => part.startsWith(".") || part === "..");
+    list.innerHTML = "";
+    items.slice(0, 200).forEach((f, i) => {
+      const li = document.createElement("li");
+      li.role = "option";
+      const lbl = folderLabel(f), cut = lbl.lastIndexOf("/");
+      li.innerHTML = cut > 0 ? `<span class="muted">${esc(lbl.slice(0, cut + 1))}</span>${esc(lbl.slice(cut + 1))}` : esc(lbl);
+      if (f === select.value) li.classList.add("current");
+      li.addEventListener("mousedown", (e) => { e.preventDefault(); pick(f); });
+      list.append(li);
+    });
+    if (items.length > 200) list.insertAdjacentHTML("beforeend", `<li class="note">${items.length - 200} more, type to narrow down</li>`);
+    if (isNew) {
+      const li = document.createElement("li");
+      li.className = "new";
+      li.innerHTML = `+ New folder: <strong>${esc(typed)}</strong>`;
+      li.addEventListener("mousedown", (e) => { e.preventDefault(); pick(typed); });
+      list.append(li);
+      items.push(typed);
+    }
+    if (!list.children.length) list.innerHTML = `<li class="note">No folder matches</li>`;
+    active = 0;
+    mark();
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+  }
+  function mark() {
+    const lis = [...list.querySelectorAll("li:not(.note)")];
+    lis.forEach((li, i) => li.classList.toggle("active", i === active));
+    lis[active]?.scrollIntoView({ block: "nearest" });
+  }
+
+  input.addEventListener("focus", () => { input.select(); input.value = ""; draw(); });
+  input.addEventListener("input", draw);
+  input.addEventListener("blur", () => { show(); close(); });
+  input.addEventListener("keydown", (e) => {
+    const n = list.querySelectorAll("li:not(.note)").length;
+    if (e.key === "ArrowDown") { e.preventDefault(); if (list.hidden) draw(); else { active = Math.min(active + 1, n - 1); mark(); } }
+    else if (e.key === "ArrowUp") { e.preventDefault(); active = Math.max(active - 1, 0); mark(); }
+    else if (e.key === "Enter") {
+      e.preventDefault();  // don't submit the dialog: pick the highlighted folder
+      const li = list.querySelectorAll("li:not(.note)")[active];
+      if (!list.hidden && li) li.dispatchEvent(new MouseEvent("mousedown"));
+    } else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); e.stopPropagation(); show(); close(); input.blur(); }
+  });
+  select.addEventListener("change", show);
+  return { refresh: show };
+}
+
+const savePicker = folderPicker($("#save-folder"));
+const dlPicker = folderPicker($("#dlg-dl-folder"));
+
+async function loadFolders() {
+  await guard(async () => {
+    const [{ folders }, status] = await Promise.all([api("/api/folders"), api("/api/status")]);
+    state.folders = folders;
+    const sel = $("#save-folder");
+    const current = sel.value || localStorage.getItem("folio.saveFolder") || status.download_dir;
+    const opts = new Set([...folders, status.download_dir, current]);  // current may be a new folder you typed
+    sel.innerHTML = [...opts].sort((a, b) => a.localeCompare(b)).map((f) =>
+      `<option value="${esc(f)}">${esc(folderLabel(f))}${!folders.includes(f) ? " (new)" : ""}</option>`).join("");
+    sel.value = opts.has(current) ? current : status.download_dir;
+  });
+  savePicker.refresh();
+}
+$("#save-folder").addEventListener("change", (e) => localStorage.setItem("folio.saveFolder", e.target.value));
+
+$("#search-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = $("#search-q").value.trim();
+  if (!q) return;
+  const box = $("#results");
+  box.innerHTML = `<div class="empty">Searching…</div>`;
+  $("#btn-download-all").hidden = true;
+  await guard(async () => {
+    const { results } = await api(`/api/search?q=${enc(q)}&source=${$("#search-source").value}`);
+    state.results = results;
+    renderResults();
+  });
+  if (!state.results.length) box.innerHTML = `<div class="empty">No results.</div>`;
+});
+
+function renderResults() {
+  const box = $("#results");
+  box.innerHTML = "";
+  $("#btn-download-all").hidden = state.results.length < 2;
+  for (const r of state.results) {
+    const el = document.createElement("div");
+    el.className = "result";
+    el.innerHTML = `
+      <img loading="lazy" src="${esc(r.thumbnail)}" alt="">
+      <div class="meta">
+        <div class="title">${esc(r.title)}</div>
+        <div class="sub">${esc([r.channel, fmtDuration(r.duration)].filter(Boolean).join(" · "))}</div>
+        ${r.in_library ? `<a class="in-lib" href="#/${esc(r.in_library.split("/").slice(0, -1).join("/"))}"
+            title="Looks like you have it: ${esc(r.in_library)}">✓ In library · ${esc(r.in_library.includes("/") ? r.in_library.split("/").slice(0, -1).join("/") : "Music")}</a>` : ""}
+      </div>
+      <div class="btns">
+        <a class="button ghost small" href="${esc(r.url)}" target="_blank" rel="noopener" title="Open on YouTube">↗</a>
+        <button class="ghost small edit" title="Choose title, artist and folder">Edit…</button>
+        <button class="primary small get">Download</button>
+      </div>`;
+    $(".get", el).addEventListener("click", () => startDownload({ url: r.url, label: r.title }));
+    $(".edit", el).addEventListener("click", () => editDownload(r));
+    $(".in-lib", el)?.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      state.path = r.in_library.split("/").slice(0, -1).join("/");
+      showView("library");
+    });
+    box.append(el);
+  }
+}
+
+$("#btn-download-all").addEventListener("click", async () => {
+  if (!(await confirmBox("Download all?", `Queue ${state.results.length} songs into ${folderLabel($("#save-folder").value)}?`, "Download all"))) return;
+  for (const r of state.results) await startDownload({ url: r.url, label: r.title }, true);
+  toast(`Queued ${state.results.length} downloads`);
+});
+
+async function startDownload(body, quiet = false) {
+  body.folder = body.folder ?? $("#save-folder").value;
+  await guard(async () => {
+    await api("/api/downloads", { json: body });
+    if (!quiet) toast(`Queued: ${body.title || body.label}`);
+    pollJobs();
+  });
+}
+
+async function editDownload(r) {
+  const form = $("#dlg-dl form");
+  form.elements.title.value = r.guess_title || r.title;
+  form.elements.artist.value = r.guess_artist || "";
+  form.elements.album.value = "";
+  const sel = $("#dlg-dl-folder");
+  sel.innerHTML = $("#save-folder").innerHTML;
+  sel.value = $("#save-folder").value;
+  dlPicker.refresh();
+  if (!(await openDialog($("#dlg-dl")))) return;
+  startDownload({
+    url: r.url,
+    title: form.elements.title.value.trim() || null,
+    artist: form.elements.artist.value.trim() || null,
+    album: form.elements.album.value.trim() || null,
+    folder: sel.value,
+    label: form.elements.title.value.trim() || r.title,
+  });
+}
+
+async function pollJobs() {
+  clearTimeout(state.jobsTimer);
+  let active = false;
+  try {
+    const { jobs } = await api("/api/downloads");
+    renderJobs(jobs);
+    active = jobs.some((j) => ["queued", "downloading", "converting"].includes(j.status));
+    const done = jobs.filter((j) => j.status === "done").length;
+    if (done > state.lastJobsDone) refreshStatus();
+    state.lastJobsDone = done;
+  } catch {}
+  if (active) state.jobsTimer = setTimeout(pollJobs, 1000);
+}
+
+function renderJobs(jobs) {
+  const ul = $("#jobs");
+  if (!jobs.length) { ul.innerHTML = `<li class="empty">Nothing yet.</li>`; return; }
+  ul.innerHTML = "";
+  const words = { queued: "Waiting", downloading: "Downloading", converting: "Converting to MP3", done: "Saved",
+    skipped: "Skipped", error: "Failed" };
+  for (const j of jobs) {
+    const li = document.createElement("li");
+    li.className = `job ${j.status}`;
+    const where = j.status === "done" ? j.result : folderLabel(j.folder);
+    const skipped = j.status === "skipped"
+      ? `<div class="skip">${esc(j.result)}<button class="ghost small again">Download anyway</button></div>` : "";
+    li.innerHTML = `
+      <div class="label" title="${esc(j.label)}">${esc(j.label)}</div>
+      <div class="state"><span>${words[j.status]}${j.status === "downloading" ? ` ${Math.round(j.progress)}%` : ""}</span>
+        <span class="muted" title="${esc(where)}">${esc(where.length > 34 ? "…" + where.slice(-33) : where)}</span></div>
+      ${["downloading", "converting"].includes(j.status) ? `<div class="progress"><div style="width:${j.status === "converting" ? 100 : j.progress}%"></div></div>` : ""}
+      ${skipped}
+      ${j.error ? `<div class="err">${esc(j.error)}</div><button class="small retry" style="margin-top:6px">Retry</button>` : ""}`;
+    $(".again", li)?.addEventListener("click", () => guard(async () => { await api(`/api/downloads/${j.id}/retry`, { method: "POST" }); pollJobs(); }));
+    $(".retry", li)?.addEventListener("click", () => guard(async () => { await api(`/api/downloads/${j.id}/retry`, { method: "POST" }); pollJobs(); }));
+    ul.append(li);
+  }
+}
+
+$("#btn-check-links").addEventListener("click", async () => {
+  const btn = $("#btn-check-links");
+  btn.disabled = true;
+  await guard(async () => {
+    const { links } = await api("/api/links");
+    if (!links.length) { toast("No folder is linked yet. Open a folder in the Library and choose Link YouTube."); return; }
+    let queued = 0, failed = 0;
+    for (const [i, l] of links.entries()) {
+      btn.textContent = `Checking ${i + 1}/${links.length}…`;
+      try { queued += (await checkLink(l.folder)).queued; } catch (e) { failed++; toast(`${folderLabel(l.folder)}: ${e.message}`, true); }
+    }
+    toast(`Checked ${plural(links.length, "linked folder")}: ${queued ? `${plural(queued, "new song")} queued` : "no new songs"}`
+      + (failed ? `, ${failed} failed` : ""));
+  });
+  btn.disabled = false;
+  btn.textContent = "Check linked folders";
+});
+
+$("#btn-clear-jobs").addEventListener("click", () => guard(async () => { await api("/api/downloads/clear", { method: "POST" }); pollJobs(); }));
+
+// ------------------------------------------------------------------ trash
+
+async function loadTrash() {
+  await guard(async () => {
+    const { items } = await api("/api/trash");
+    state.trashSelected.clear();
+    const ul = $("#trash-list");
+    ul.innerHTML = items.length ? "" : `<li class="empty">Trash is empty.</li>`;
+    for (const it of items) {
+      const li = document.createElement("li");
+      const d = it.deleted.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2}).*/, "$1-$2-$3 $4:$5");
+      li.innerHTML = `<input type="checkbox"><span>${it.type === "dir" ? "📁" : "♪"}</span><span>${esc(it.original)}</span><span class="when">deleted ${esc(d)}</span>`;
+      $("input", li).addEventListener("change", (e) => {
+        e.target.checked ? state.trashSelected.add(it.id) : state.trashSelected.delete(it.id);
+        $("#btn-restore").disabled = state.trashSelected.size === 0;
+      });
+      ul.append(li);
+    }
+    $("#btn-restore").disabled = true;
+    $("#btn-empty-trash").disabled = items.length === 0;
+  });
+}
+
+$("#btn-restore").addEventListener("click", () => guard(async () => {
+  const r = await api("/api/trash/restore", { json: { paths: [...state.trashSelected] } });
+  toast(`Restored ${r.restored.length} item${r.restored.length === 1 ? "" : "s"}`);
+  loadTrash();
+}));
+
+$("#btn-empty-trash").addEventListener("click", async () => {
+  if (!(await confirmBox("Empty trash?", "Everything in the trash will be permanently deleted. This cannot be undone.", "Delete forever"))) return;
+  await guard(async () => { await api("/api/trash/empty", { method: "POST" }); toast("Trash emptied"); loadTrash(); });
+});
+
+// ------------------------------------------------------------------ start
+
+function start() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h === "download" || h === "trash") showView(h);
+  else { state.path = h.startsWith("/") ? h.slice(1) : ""; showView("library"); }
+  renderQueue();
+  refreshStatus();
+  setInterval(refreshStatus, 15000);
+  pollJobs();
+}
+start();

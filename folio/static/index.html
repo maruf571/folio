@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Folio</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">Folio</div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-view="library" role="tab">Library</button>
+      <button class="tab" data-view="download" role="tab">Download</button>
+      <button class="tab" data-view="trash" role="tab">Trash</button>
+    </nav>
+    <div class="status">
+      <span id="status-text">…</span>
+      <button class="ghost small" id="btn-scan" title="Rescan the music folder now">Rescan</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- LIBRARY -->
+    <section id="view-library" class="view active">
+      <div class="lib-main" id="drop-zone">
+        <div class="lib-top">
+          <nav class="crumbs" id="crumbs"></nav>
+          <input id="lib-find" type="search" placeholder="Search folders and songs" autocomplete="off" aria-label="Search the library">
+        </div>
+        <div class="lib-head">
+          <h1 id="lib-title">Music</h1>
+          <div class="actions">
+            <button id="btn-play" class="primary" title="Play the selected songs, or everything here"><svg class="i"><use href="#i-play"/></svg><span>Play all</span></button>
+            <button id="btn-enqueue" title="Add the selected songs, or everything here, to the queue"><svg class="i"><use href="#i-queue-add"/></svg><span>Queue all</span></button>
+            <button id="btn-link" title="Link this folder to a YouTube playlist, album or channel"><svg class="i"><use href="#i-link"/></svg><span class="wide-only">Link YouTube</span></button>
+            <button id="btn-mkdir" title="New folder here"><svg class="i"><use href="#i-folder-add"/></svg><span class="wide-only">New folder</span></button>
+            <label class="button" for="upload-input" title="Upload files here"><svg class="i"><use href="#i-upload"/></svg><span class="wide-only">Upload</span></label>
+            <input type="file" id="upload-input" multiple accept="audio/*,image/*" hidden>
+          </div>
+        </div>
+        <div class="link-bar" id="link-bar" hidden>
+          <svg class="i"><use href="#i-link"/></svg>
+          <div class="link-text">
+            <div>Linked to <a id="link-url" target="_blank" rel="noopener"></a></div>
+            <div class="muted small" id="link-status"></div>
+          </div>
+          <button class="primary small" id="btn-link-check">Check for new songs</button>
+          <button class="ghost small" id="btn-link-edit">Change</button>
+          <button class="ghost small danger" id="btn-link-remove">Unlink</button>
+        </div>
+        <div class="selbar">
+          <label class="check-all"><input type="checkbox" id="check-all" aria-label="Select all"></label>
+          <span id="lib-meta" class="muted"></span>
+          <div class="sel-actions">
+            <button class="ghost small" id="btn-rename" data-needs="1">Rename</button>
+            <button class="ghost small" id="btn-move" data-needs="1+">Move</button>
+            <button class="ghost small" id="btn-tags" data-needs="audio1">Edit tags</button>
+            <button class="ghost small danger" id="btn-delete" data-needs="1+">Delete</button>
+          </div>
+        </div>
+        <div class="lib-body" id="lib-body">
+          <figure class="album-art" id="album-art" hidden>
+            <img id="album-img" alt="">
+            <figcaption id="album-caption"></figcaption>
+          </figure>
+          <div class="lib-list">
+            <table class="files"><tbody id="file-rows"></tbody></table>
+            <div class="empty" id="empty-folder" hidden>This folder is empty. Drop music files here, or download some.</div>
+            <div class="empty" id="find-empty" hidden></div>
+          </div>
+        </div>
+        <div class="drop-hint">Drop files to upload into this folder</div>
+      </div>
+    </section>
+
+    <!-- DOWNLOAD -->
+    <section id="view-download" class="view">
+      <form class="search" id="search-form">
+        <select id="search-source" aria-label="Search in">
+          <option value="music">YouTube Music (songs)</option>
+          <option value="video">YouTube (videos)</option>
+        </select>
+        <input id="search-q" type="search" placeholder="Search songs, or paste a YouTube / playlist link" autocomplete="off">
+        <button class="primary" type="submit">Search</button>
+      </form>
+      <div class="save-to">
+        <label for="save-folder">Save to</label>
+        <select id="save-folder" hidden></select>
+        <span class="hint">MP3, best quality (VBR V0) · audio only</span>
+        <button id="btn-download-all" class="ghost" hidden>Download all results</button>
+      </div>
+      <div class="dl-grid">
+        <div class="results" id="results"><div class="empty">Search for a song to get started.</div></div>
+        <aside class="queue">
+          <div class="queue-head">
+            <h3>Downloads</h3>
+            <button class="ghost small" id="btn-check-links" title="Check every folder linked to YouTube for new songs">Check linked folders</button>
+            <button class="ghost small" id="btn-clear-jobs">Clear finished</button>
+          </div>
+          <ul id="jobs"><li class="empty">Nothing yet.</li></ul>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TRASH -->
+    <section id="view-trash" class="view">
+      <div class="bar">
+        <p class="muted">Deleted files stay here until you empty the trash.</p>
+        <div class="actions">
+          <button id="btn-restore" data-needs-trash>Restore</button>
+          <button id="btn-empty-trash" class="danger">Empty trash</button>
+        </div>
+      </div>
+      <ul class="trash" id="trash-list"></ul>
+    </section>
+    <aside class="queue-pane" id="queue-panel" aria-label="Play queue">
+      <div class="qp-head">
+        <h2>Queue <span id="queue-count" class="muted"></span></h2>
+        <div class="qp-btns">
+          <button id="player-shuffle" aria-pressed="false" title="Shuffle"><svg class="i"><use href="#i-shuffle"/></svg><span>Shuffle</span></button>
+          <button id="queue-clear" title="Stop and empty the queue"><svg class="i"><use href="#i-x"/></svg><span>Clear</span></button>
+          <button class="ghost qp-close" id="queue-hide" aria-label="Hide queue"><svg class="i"><use href="#i-down"/></svg></button>
+        </div>
+      </div>
+      <ol id="queue-list"></ol>
+      <div class="empty" id="queue-empty">Nothing in the queue yet.<br>Play a folder, or pick songs and choose Queue.</div>
+    </aside>
+  </main>
+
+  <footer class="player" id="player" hidden>
+    <div class="p-now">
+      <img id="player-art" alt="">
+      <div class="player-meta"><div id="player-title"></div><div id="player-sub" class="muted"></div></div>
+    </div>
+    <div class="p-seek">
+      <span id="p-cur" class="p-time">0:00</span>
+      <input type="range" id="p-seek" min="0" max="1000" value="0" step="1" aria-label="Seek">
+      <span id="p-dur" class="p-time">0:00</span>
+    </div>
+    <div class="p-ctrl">
+      <button class="ghost round" id="player-prev" title="Previous" aria-label="Previous"><svg class="i"><use href="#i-prev"/></svg></button>
+      <button class="primary round big" id="player-toggle" title="Play / pause" aria-label="Play"><svg class="i"><use href="#i-play"/></svg></button>
+      <button class="ghost round" id="player-next" title="Next" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button>
+      <span class="p-vol wide-only"><svg class="i muted"><use href="#i-volume"/></svg><input type="range" id="p-vol" min="0" max="1" step="0.01" value="1" aria-label="Volume"></span>
+      <button class="ghost round" id="player-queue" title="Show the queue" aria-label="Show the queue"><svg class="i"><use href="#i-list"/></svg></button>
+      <button class="ghost round" id="player-close" title="Stop and clear the queue" aria-label="Stop and close player"><svg class="i"><use href="#i-x"/></svg></button>
+    </div>
+    <audio id="audio" preload="none"></audio>
+  </footer>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.6-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 5h2v14H6zM19 6.2v11.6a.8.8 0 0 1-1.25.66L9.6 12.66a.8.8 0 0 1 0-1.32l8.15-5.8A.8.8 0 0 1 19 6.2z" fill="currentColor"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM5 6.2v11.6a.8.8 0 0 0 1.25.66l8.15-5.8a.8.8 0 0 0 0-1.32L6.25 5.54A.8.8 0 0 0 5 6.2z" fill="currentColor"/></symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6h11M4 12h11M4 18h7M17 14v6l4-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-queue-add" viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h8M18 15v6M15 18h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.38a1.5 1.5 0 0 1 1.06.44L11.5 8h8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" fill="currentColor"/></symbol>
+    <symbol id="i-folder-add" viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.38a1.5 1.5 0 0 1 1.06.44L11.5 8h8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5zM12 11v5M9.5 13.5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.36 0l3-3a4.5 4.5 0 0 0-6.36-6.36l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.36 0l-3 3a4.5 4.5 0 0 0 6.36 6.36l1.2-1.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="currentColor"/><circle cx="16.5" cy="16" r="2.5" fill="currentColor"/></symbol>
+  </svg>
+
+  <!-- Dialogs -->
+  <dialog id="dlg-name">
+    <form method="dialog">
+      <h3 id="dlg-name-title"></h3>
+      <input id="dlg-name-input" autocomplete="off" required>
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-move">
+    <form method="dialog">
+      <h3>Move to…</h3>
+      <input id="dlg-move-filter" type="search" placeholder="Filter folders" autocomplete="off">
+      <ul class="folder-pick" id="dlg-move-list"></ul>
+      <menu><button value="cancel">Cancel</button><button value="ok" class="primary" id="dlg-move-ok" disabled>Move here</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-tags">
+    <form method="dialog">
+      <h3>Edit tags</h3>
+      <p class="muted small" id="dlg-tags-file"></p>
+      <div class="grid2">
+        <label>Title<input name="title"></label>
+        <label>Artist<input name="artist"></label>
+        <label>Album<input name="album"></label>
+        <label>Album artist<input name="albumartist"></label>
+        <label>Genre<input name="genre"></label>
+        <label>Year<input name="date"></label>
+        <label>Track #<input name="tracknumber"></label>
+        <label>Disc #<input name="discnumber"></label>
+      </div>
+      <menu><button value="cancel">Cancel</button><button value="ok" class="primary">Save</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-dl">
+    <form method="dialog">
+      <h3>Download as</h3>
+      <div class="grid2">
+        <label class="span2">Title<input name="title"></label>
+        <label>Artist<input name="artist" placeholder="Taken from YouTube if empty"></label>
+        <label>Album<input name="album"></label>
+        <label class="span2">Folder<select name="folder" id="dlg-dl-folder" hidden></select></label>
+      </div>
+      <menu><button value="cancel">Cancel</button><button value="ok" class="primary">Download</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-link">
+    <form method="dialog">
+      <h3>Link to YouTube</h3>
+      <p class="muted small">Paste a YouTube or YouTube Music playlist, album or channel link.
+        <strong>Check for new songs</strong> then downloads the songs this folder doesn't have yet
+        (compared by name), as MP3. Songs you delete here aren't downloaded again.</p>
+      <input id="dlg-link-url" type="url" placeholder="https://music.youtube.com/playlist?list=…" autocomplete="off" required>
+      <menu><button value="cancel">Cancel</button><button value="ok" class="primary">Link</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-confirm">
+    <form method="dialog">
+      <h3 id="dlg-confirm-title"></h3>
+      <p id="dlg-confirm-text"></p>
+      <menu><button value="cancel">Cancel</button><button value="ok" class="danger" id="dlg-confirm-ok">OK</button></menu>
+    </form>
+  </dialog>
+
+  <div id="toasts" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

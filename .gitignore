@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+music/
+.pytest_cache/
+.env
+# editor extensions' local files
+.github/modernize/
+.vscode/
+.idea/
+.DS_Store
