@@ -49,6 +49,8 @@ CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_id);
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist_id);
 CREATE INDEX IF NOT EXISTS folders_parent ON folders(parent_id);
 CREATE TABLE IF NOT EXISTS stars(item TEXT PRIMARY KEY, created TEXT NOT NULL);
+-- favorites whose file is gone, by path, so restoring the file brings the favorite back
+CREATE TABLE IF NOT EXISTS lost_stars(path TEXT PRIMARY KEY, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS playlists(
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, comment TEXT,
     public INTEGER DEFAULT 0, created TEXT, changed TEXT

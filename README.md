@@ -19,6 +19,8 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
   "(Official Video)", "[HD]", "(feat. …)" and similar don't count.
 - **Organise.** Create, rename, move (drag and drop) and delete folders and files, with a trash
   that can be restored. Upload files, edit tags, search folders and songs.
+- **Favorites.** Click the heart next to a song to add or remove it. The Favorites tab lists them,
+  and they are the same songs as the favorites ("starred") in your Subsonic apps.
 - **Listen in the browser.** Folders of songs with cover art show as albums. A play queue with
   shuffle, and media-key support.
 - **Stream to phones** over the Subsonic / OpenSubsonic API (folder browsing, artists, albums,

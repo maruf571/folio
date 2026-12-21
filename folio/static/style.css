@@ -11,6 +11,7 @@
   --accent: #27a8e8;
   --accent-text: #ffffff;
   --danger: #d6453d;
+  --heart: #e5405e;
   --ok: #2e9b62;
   --radius: 8px;
   --shadow: 0 1px 2px rgba(20, 30, 50, .05);
@@ -29,6 +30,7 @@
     --accent: #3cb4f0;
     --accent-text: #06202e;
     --danger: #ef6a62;
+    --heart: #ff6b85;
     --ok: #4cc283;
     --shadow: none;
   }
@@ -157,6 +159,10 @@ tr:hover .c-check input, tr.selected .c-check input, .selbar.has-sel ~ .lib-body
 .c-lead { width: 52px; }
 .c-num { width: 64px; text-align: right; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
 .c-name { overflow: hidden; }
+.c-fav { width: 44px; text-align: center; }
+.heart { padding: 5px; color: var(--muted); }
+.heart:hover, .heart[aria-pressed="true"] { color: var(--heart); }
+.heart[aria-pressed="true"] { --heart-fill: currentColor; }
 .thumb {
   width: 38px; height: 38px; border-radius: 4px; display: grid; place-items: center; object-fit: cover;
   background: var(--hover); color: var(--muted);

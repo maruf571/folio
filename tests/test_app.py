@@ -421,3 +421,53 @@ def test_linked_folder_check_queues_only_new_songs(client, monkeypatch):
     assert listing["link"]["url"].endswith("list=PLx") and listing["link"]["last_result"]["queued"] == 1
     assert client.post("/api/links/remove", json={"folder": "Linked2"}, auth=auth()).status_code == 200
     assert client.get("/api/list", params={"path": "Linked2"}, auth=auth()).json()["link"] is None
+
+
+def test_favorites_are_shared_with_subsonic_and_survive_the_trash(client):
+    make_audio(client.music / "Fav" / "Heart Song.mp3", "Heart Song", "Fan", "")
+    make_audio(client.music / "Fav" / "Other.mp3", "Other", "Fan", "")
+    rescan(client)
+
+    def track(name):
+        entries = client.get("/api/list", params={"path": "Fav"}, auth=auth()).json()["entries"]
+        return next(e["track"] for e in entries if e["name"] == name)
+
+    def favorites():
+        return [e["path"] for e in client.get("/api/favorites", auth=auth()).json()["entries"]]
+
+    def set_fav(tid, on):
+        return client.post("/api/favorites", json={"id": tid, "on": on}, auth=auth()).status_code
+
+    song = track("Heart Song.mp3")
+    assert song["favorite"] is False
+    assert set_fav(song["id"], True) == set_fav(song["id"], True) == 200  # twice is harmless
+    assert track("Heart Song.mp3")["favorite"] is True and track("Other.mp3")["favorite"] is False
+    assert "Fav/Heart Song.mp3" in favorites()
+    found = client.get("/api/find", params={"q": "Heart Song"}, auth=auth()).json()["entries"]
+    assert [e["track"]["favorite"] for e in found if e["path"] == "Fav/Heart Song.mp3"] == [True]
+    starred = ok(client, "getStarred2")["starred2"]["song"]
+    assert f"t{song['id']}" in [s["id"] for s in starred]
+
+    # a phone app's star shows up here
+    other = track("Other.mp3")
+    ok(client, "star", id=f"t{other['id']}")
+    assert "Fav/Other.mp3" in favorites()
+    assert set_fav(other["id"], False) == 200 and "Fav/Other.mp3" not in favorites()
+
+    # moving keeps it; trashing and restoring brings it back, and its old id marks no other song
+    client.post("/api/mkdir", json={"path": "Fav/Sub"}, auth=auth())
+    client.post("/api/move", json={"paths": ["Fav/Heart Song.mp3"], "dest": "Fav/Sub"}, auth=auth())
+    rescan(client)
+    assert "Fav/Sub/Heart Song.mp3" in favorites()
+    src, away = client.music / "Fav/Sub/Heart Song.mp3", client.music.parent / "away.mp3"
+    src.rename(away)
+    rescan(client)
+    make_audio(client.music / "Fav" / "Newcomer.mp3", "Newcomer", "Fan", "")
+    rescan(client)
+    assert not track("Newcomer.mp3")["favorite"] and not any(p.startswith("Fav/") for p in favorites())
+    away.rename(src)
+    rescan(client)
+    assert "Fav/Sub/Heart Song.mp3" in favorites()
+
+    assert set_fav(999999, True) == 404
+    assert client.get("/api/favorites").status_code == 401

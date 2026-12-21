@@ -84,6 +84,9 @@ def relocate_in_db(old: str, new: str, is_dir: bool) -> None:
 
 # ---------------------------------------------------------------- browse
 
+IS_FAVORITE = "EXISTS (SELECT 1 FROM stars WHERE item = 't' || tracks.id) AS favorite"
+
+
 @router.get("/list")
 def list_dir(path: str = ""):
     d = resolve(path)
@@ -92,7 +95,8 @@ def list_dir(path: str = ""):
     rel = rel_of(d)
     c = db.conn()
     tracks = {r["path"]: r for r in c.execute(
-        "SELECT id, path, title, artist, album, album_artist, year, track_no, disc_no, duration, bitrate, has_art "
+        "SELECT id, path, title, artist, album, album_artist, year, track_no, disc_no, duration, bitrate, has_art, "
+        f"{IS_FAVORITE} "
         "FROM tracks WHERE folder_id = "
         "(SELECT id FROM folders WHERE path=?)", (rel,))}
     # Subfolder sizes come from the library database: opening every subfolder on network
@@ -127,6 +131,7 @@ def list_dir(path: str = ""):
             if t is not None:
                 item["track"] = {k: t[k] for k in ("id", "title", "artist", "album", "album_artist", "year",
                                                    "track_no", "disc_no", "duration", "bitrate", "has_art")}
+                item["track"]["favorite"] = bool(t["favorite"])
             entries.append(item)
     entries.sort(key=lambda x: (x["type"] != "dir", x["name"].lower()))
     parent = None if rel == "" else rel.rsplit("/", 1)[0] if "/" in rel else ""
@@ -161,18 +166,51 @@ def find(q: str, limit: int = 300):
         "substr(path, length(rtrim(path, replace(path, '/', ''))) + 1))"
         " LIKE ? ESCAPE '\\'" for _ in words)
     rows = c.execute(
-        f"""SELECT id, path, title, artist, album, duration, bitrate, has_art, size, mtime FROM tracks
+        f"""SELECT id, path, title, artist, album, duration, bitrate, has_art, size, mtime, {IS_FAVORITE} FROM tracks
             WHERE {t_where} ORDER BY lower(coalesce(title, path)), path LIMIT ?""",
         [like(w) for w in words] + [limit + 1]).fetchall()
     more = more or len(rows) > limit
-    for t in rows[:limit]:
-        name = t["path"].rsplit("/", 1)[-1]
-        entries.append({
-            "name": name, "path": t["path"], "type": "file", "size": t["size"], "mtime": t["mtime"],
-            "audio": is_audio(name), "dir": t["path"].rsplit("/", 1)[0] if "/" in t["path"] else "",
-            "track": {k: t[k] for k in ("id", "title", "artist", "album", "duration", "bitrate", "has_art")},
-        })
+    entries += [_song_entry(t) for t in rows[:limit]]
     return {"q": q, "entries": entries, "more": more}
+
+
+def _song_entry(t) -> dict:
+    """A song as the file list shows it, plus the folder it is in."""
+    name = t["path"].rsplit("/", 1)[-1]
+    track = {k: t[k] for k in ("id", "title", "artist", "album", "duration", "bitrate", "has_art")}
+    return {
+        "name": name, "path": t["path"], "type": "file", "size": t["size"], "mtime": t["mtime"],
+        "audio": is_audio(name), "dir": t["path"].rsplit("/", 1)[0] if "/" in t["path"] else "",
+        "track": {**track, "favorite": bool(t["favorite"])},
+    }
+
+
+class FavoriteBody(BaseModel):
+    id: int
+    on: bool
+
+
+@router.get("/favorites")
+def favorites():
+    """Favorite songs, newest first. The same list as "starred" songs in Subsonic apps."""
+    rows = db.conn().execute(
+        """SELECT t.id, t.path, t.title, t.artist, t.album, t.duration, t.bitrate, t.has_art, t.size, t.mtime,
+                  1 AS favorite
+           FROM stars s JOIN tracks t ON s.item = 't' || t.id ORDER BY s.created DESC, s.rowid DESC""")
+    return {"entries": [_song_entry(t) for t in rows]}
+
+
+@router.post("/favorites")
+def set_favorite(body: FavoriteBody):
+    c = db.conn()
+    if not c.execute("SELECT 1 FROM tracks WHERE id=?", (body.id,)).fetchone():
+        raise HTTPException(404, "That song is no longer in the library")
+    if body.on:
+        c.execute("INSERT OR IGNORE INTO stars(item, created) VALUES(?, ?)", (f"t{body.id}", db.now()))
+    else:
+        c.execute("DELETE FROM stars WHERE item=?", (f"t{body.id}",))
+    c.commit()
+    return {"id": body.id, "favorite": body.on}
 
 
 @router.get("/folders")

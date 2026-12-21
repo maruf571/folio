@@ -256,8 +256,17 @@ class Scanner:
                 if count % 500 == 0:
                     self.count = count
 
+        c.execute("""INSERT OR REPLACE INTO lost_stars(path, created)
+                     SELECT t.path, s.created FROM tracks t JOIN stars s ON s.item = 't' || t.id WHERE t.seen=0""")
         c.execute("DELETE FROM tracks WHERE seen=0")
         c.execute("DELETE FROM folders WHERE seen=0")
+        # SQLite reuses ids: a star left behind would turn up on some later, unrelated song.
+        for prefix, table in (("t", "tracks"), ("d", "folders")):
+            c.execute(f"""DELETE FROM stars WHERE item GLOB '{prefix}[0-9]*'
+                          AND CAST(substr(item, 2) AS INTEGER) NOT IN (SELECT id FROM {table})""")
+        c.execute("""INSERT OR IGNORE INTO stars(item, created)
+                     SELECT 't' || t.id, l.created FROM lost_stars l JOIN tracks t ON t.path = l.path""")
+        c.execute("DELETE FROM lost_stars WHERE path IN (SELECT path FROM tracks)")
         self._rebuild_albums(c)
         c.execute("DELETE FROM playlist_tracks WHERE track_id NOT IN (SELECT id FROM tracks)")
         c.commit()

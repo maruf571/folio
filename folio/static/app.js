@@ -7,6 +7,7 @@ const state = {
   path: "",
   find: "",        // library search text; while set, the table shows search results
   findMore: false,
+  fav: false,      // the Favorites tab: the same table, showing the favorite songs
   entries: [],
   selected: new Set(),
   folders: [],
@@ -111,13 +112,20 @@ async function confirmBox(title, text, okLabel = "OK") {
 
 // ------------------------------------------------------------------ tabs & status
 
-function showView(name) {
-  document.body.dataset.view = name;
+function markTab(name) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
-  $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+}
+
+function showView(name) {
+  const view = name === "favorites" ? "library" : name;  // Favorites uses the Library page
+  document.body.dataset.view = view;
+  markTab(name);
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
+  if (view === "library") state.fav = name === "favorites";
+  if (state.fav && state.find) { state.find = ""; $("#lib-find").value = ""; }
   if (name === "download") { loadFolders(); pollJobs(); }
   if (name === "trash") loadTrash();
-  if (name === "library") refreshList();
+  if (view === "library") refreshList();
   history.replaceState(null, "", name === "library" ? `#/${state.path}` : `#${name}`);
 }
 
@@ -140,13 +148,15 @@ $("#btn-scan").addEventListener("click", () => guard(async () => {
 // ------------------------------------------------------------------ library
 
 async function loadDir(path) {
+  if (state.fav) { state.fav = false; markTab("library"); }
   if (state.find) { state.find = ""; $("#lib-find").value = ""; }
   const loading = setTimeout(() => {  // only for slow loads, so fast ones don't flicker
     $("#empty-folder").hidden = true;
-    $("#file-rows").innerHTML = `<tr><td colspan="4" class="empty">Loading…</td></tr>`;
+    $("#file-rows").innerHTML = `<tr><td colspan="5" class="empty">Loading…</td></tr>`;
   }, 300);
   await guard(async () => {
     const data = await api(`/api/list?path=${enc(path)}`);
+    if (state.fav) return;  // switched to Favorites meanwhile
     state.path = data.path;
     state.entries = data.entries;
     state.art = data.art;
@@ -174,8 +184,20 @@ async function runFind() {
   });
 }
 
-// Reload whatever the table shows: the search results, or the current folder.
+async function loadFavorites() {
+  await guard(async () => {
+    const data = await api("/api/favorites");
+    if (!state.fav) return;  // left the tab meanwhile
+    state.entries = data.entries;
+    state.selected.clear();
+    renderCrumbs();
+    renderRows();
+  });
+}
+
+// Reload whatever the table shows: favorites, the search results, or the current folder.
 function refreshList() {
+  if (state.fav) return loadFavorites();
   return state.find ? runFind() : loadDir(state.path);
 }
 
@@ -186,7 +208,11 @@ $("#lib-find").addEventListener("input", (e) => {
     if (state.find) { state.find = ""; findSeq++; loadDir(state.path); }
     return;
   }
-  findTimer = setTimeout(() => { state.find = q; runFind(); }, 250);
+  findTimer = setTimeout(() => {
+    if (state.fav) { state.fav = false; markTab("library"); }  // search covers the whole library
+    state.find = q;
+    runFind();
+  }, 250);
 });
 $("#lib-find").addEventListener("keydown", (e) => {
   if (e.key === "Escape" && e.target.value) { e.target.value = ""; e.target.dispatchEvent(new Event("input")); }
@@ -207,9 +233,9 @@ function linkSummary(r) {
 }
 
 function renderLink() {
-  const link = state.find ? null : state.link;
+  const link = state.find || state.fav ? null : state.link;
   $("#link-bar").hidden = !link;
-  $("#btn-link").hidden = !!state.find || !!link;
+  $("#btn-link").hidden = !!state.find || state.fav || !!link;
   if (!link) return;
   const a = $("#link-url");
   a.href = link.url;
@@ -264,7 +290,11 @@ $("#btn-link-check").addEventListener("click", async () => {
 function renderCrumbs() {
   renderLink();
   const nav = $("#crumbs");
-  if (state.find) {
+  if (state.fav) {
+    $("#lib-title").textContent = "Favorites";
+    document.title = "Favorites · Folio";
+    nav.innerHTML = "";
+  } else if (state.find) {
     $("#lib-title").textContent = `Results for “${state.find}”`;
     const here = state.path ? state.path.split("/").pop() : "Music";
     nav.innerHTML = `<a href="#/${esc(state.path)}" data-path="${esc(state.path)}">← Back to ${esc(here)}</a>`;
@@ -290,7 +320,7 @@ function renderCrumbs() {
 // A folder of songs with cover art (and no subfolders) is shown like an album:
 // big cover, numbered track list.
 function albumInfo() {
-  if (state.find || state.entries.some((e) => e.type === "dir")) return null;
+  if (state.find || state.fav || state.entries.some((e) => e.type === "dir")) return null;
   const songs = state.entries.filter(isAudio);
   const withArt = songs.find((e) => e.track?.has_art);  // the cover comes from the songs' own metadata
   if (!withArt) return null;
@@ -333,9 +363,10 @@ function renderRows() {
 
   const tbody = $("#file-rows");
   tbody.innerHTML = "";
-  $("#empty-folder").hidden = state.entries.length > 0 || !!state.find;
-  $("#find-empty").hidden = state.entries.length > 0 || !state.find;
-  $("#find-empty").textContent = `No folders or songs match “${state.find}”.`;
+  $("#empty-folder").hidden = state.entries.length > 0 || !!state.find || state.fav;
+  $("#find-empty").hidden = state.entries.length > 0 || !(state.find || state.fav);
+  $("#find-empty").textContent = state.fav ? "No favorites yet. Click the heart next to a song to add it."
+    : `No folders or songs match “${state.find}”.`;
   let n = 0;
   for (const e of state.entries) {
     const tr = document.createElement("tr");
@@ -360,12 +391,13 @@ function renderRows() {
       main = `<span class="title plain">${esc(e.name)}</span>`;
       sub = fmtSize(e.size);
     }
-    const where = state.find && e.dir !== undefined
+    const where = (state.find || state.fav) && e.dir !== undefined
       ? `<a class="where" href="#/${esc(e.dir)}" data-path="${esc(e.dir)}">in ${esc(e.dir || "Music")}</a>` : "";
     tr.innerHTML = `
       <td class="c-check"><input type="checkbox" aria-label="Select ${esc(e.name)}"></td>
       <td class="c-lead">${lead}</td>
       <td class="c-name">${main}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}${where}</td>
+      <td class="c-fav">${t?.id ? `<button class="ghost heart">${icon("heart")}</button>` : ""}</td>
       <td class="c-num">${e.type === "dir" ? "" : fmtDuration(t?.duration)}</td>`;
     if (e.type !== "dir") tr.title = `${e.name} · ${fmtSize(e.size)}`;
     const cb = $("input", tr);
@@ -376,6 +408,11 @@ function renderRows() {
     });
     $(".open", tr)?.addEventListener("click", (ev) => { ev.preventDefault(); loadDir(e.path); });
     $(".where", tr)?.addEventListener("click", (ev) => { ev.preventDefault(); loadDir(e.dir); });
+    const heart = $(".heart", tr);
+    if (heart) {
+      paintHeart(heart, t);
+      heart.addEventListener("click", () => toggleFavorite(t));
+    }
     $(".play", tr)?.addEventListener("click", () => playList(state.entries, e));  // this song, then the rest
     tr.addEventListener("dragstart", (ev) => {
       if (!state.selected.has(e.path)) { clearSelection(); toggleSelect(e.path, true); }
@@ -389,6 +426,42 @@ function renderRows() {
   updateActions();
   markPlayingRow();
 }
+
+// ------------------------------------------------------------------ favorites
+
+function paintHeart(btn, track) {
+  const on = !!track.favorite;
+  btn.dataset.track = track.id;
+  btn.setAttribute("aria-pressed", String(on));
+  btn.title = on ? "Remove from favorites" : "Add to favorites";
+  btn.setAttribute("aria-label", btn.title);
+}
+
+async function toggleFavorite(track) {
+  await guard(async () => {
+    const r = await api("/api/favorites", { json: { id: track.id, on: !track.favorite } });
+    // the same song can be in the list and, as a copy, in the queue
+    for (const e of [...state.entries, ...player.queue]) if (e.track?.id === r.id) e.track.favorite = r.favorite;
+    if (state.fav && !r.favorite) {
+      const body = $("#lib-body"), top = body.scrollTop;
+      state.entries = state.entries.filter((e) => e.track.id !== r.id);
+      state.selected.forEach((p) => { if (!state.entries.some((e) => e.path === p)) state.selected.delete(p); });
+      const keep = [...state.selected];
+      renderRows();
+      keep.forEach((p) => toggleSelect(p, true));
+      body.scrollTop = top;
+    } else if (state.fav) {
+      loadFavorites();  // added from the player bar while looking at the list
+    }
+    $$(`.heart[data-track="${r.id}"]`).forEach((b) => paintHeart(b, r));
+    toast(r.favorite ? "Added to favorites" : "Removed from favorites");
+  });
+}
+
+$("#player-fav").addEventListener("click", () => {
+  const t = currentEntry()?.track;
+  if (t?.id) toggleFavorite(t);
+});
 
 function clearSelection() {
   state.selected.clear();
@@ -428,8 +501,9 @@ function updateActions() {
   $("#btn-enqueue").disabled = !anyAudio;
   $("#btn-enqueue span").textContent = selAudio ? `Queue ${selAudio}` : "Queue all";
   // New folder and upload go into the current folder, which a results list doesn't have.
-  $("#btn-mkdir").disabled = !!state.find;
-  $("label[for=upload-input]").classList.toggle("disabled", !!state.find);
+  const noFolder = !!state.find || state.fav;
+  $("#btn-mkdir").disabled = noFolder;
+  $("label[for=upload-input]").classList.toggle("disabled", noFolder);
   $(".selbar").classList.toggle("has-sel", sel.length > 0);
   $("#lib-meta").innerHTML = sel.length ? `<strong>${sel.length} selected</strong>` : (state.metaHtml || "");
 }
@@ -555,7 +629,7 @@ zone.addEventListener("drop", (e) => {
 });
 
 async function uploadFiles(files) {
-  if (state.find) { toast("Open a folder first, then upload into it"); return; }
+  if (state.find || state.fav) { toast("Open a folder first, then upload into it"); return; }
   if (!files.length) return;
   const fd = new FormData();
   fd.append("path", state.path);
@@ -630,6 +704,8 @@ function playCurrent() {
   const artist = t.artist || "";
   $("#player-title").textContent = title;
   $("#player-sub").textContent = [artist, t.album, t.year].filter(Boolean).join(" · ");
+  $("#player-fav").hidden = !t.id;
+  if (t.id) paintHeart($("#player-fav"), t);
   const art = $("#player-art");
   const cover = t.has_art ? coverUrl(entry.path, 160) : "";
   art.src = cover;
@@ -1093,7 +1169,7 @@ $("#btn-empty-trash").addEventListener("click", async () => {
 
 function start() {
   const h = decodeURIComponent(location.hash.slice(1));
-  if (h === "download" || h === "trash") showView(h);
+  if (h === "favorites" || h === "download" || h === "trash") showView(h);
   else { state.path = h.startsWith("/") ? h.slice(1) : ""; showView("library"); }
   renderQueue();
   refreshStatus();

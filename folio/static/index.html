@@ -11,6 +11,7 @@
     <div class="brand">Folio</div>
     <nav class="tabs" role="tablist">
       <button class="tab active" data-view="library" role="tab">Library</button>
+      <button class="tab" data-view="favorites" role="tab">Favorites</button>
       <button class="tab" data-view="download" role="tab">Download</button>
       <button class="tab" data-view="trash" role="tab">Trash</button>
     </nav>
@@ -132,6 +133,7 @@
     <div class="p-now">
       <img id="player-art" alt="">
       <div class="player-meta"><div id="player-title"></div><div id="player-sub" class="muted"></div></div>
+      <button class="ghost heart" id="player-fav"><svg class="i"><use href="#i-heart"/></svg></button>
     </div>
     <div class="p-seek">
       <span id="p-cur" class="p-time">0:00</span>
@@ -164,6 +166,7 @@
     <symbol id="i-folder-add" viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.38a1.5 1.5 0 0 1 1.06.44L11.5 8h8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5zM12 11v5M9.5 13.5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.36 0l3-3a4.5 4.5 0 0 0-6.36-6.36l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.36 0l-3 3a4.5 4.5 0 0 0 6.36 6.36l1.2-1.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5 4.4 12.9a4.9 4.9 0 0 1 6.9-6.9l.7.7.7-.7a4.9 4.9 0 0 1 6.9 6.9z" style="fill:var(--heart-fill,none)" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
     <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="currentColor"/><circle cx="16.5" cy="16" r="2.5" fill="currentColor"/></symbol>
   </svg>
 
