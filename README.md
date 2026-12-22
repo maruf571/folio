@@ -22,6 +22,10 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
   Long folder lists are split into pages, with letters to jump to.
 - **Favorites.** Click the heart next to a song to add or remove it. The Favorites tab lists them,
   and they are the same songs as the favorites ("starred") in your Subsonic apps.
+- **Playlists.** Create playlists, add songs or whole folders, and reorder them. They are the same
+  playlists as in your Subsonic apps.
+- **Recently added and most played.** Two lists on the start page. Plays in the browser and in
+  Subsonic apps both count.
 - **Listen in the browser.** Folders of songs with cover art show as albums. A play queue with
   shuffle, and media-key support.
 - **Play random** starts random songs from the whole library and keeps going.

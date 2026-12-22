@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS playlist_tracks(
     playlist_id INTEGER NOT NULL, position INTEGER NOT NULL, track_id INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS playlist_tracks_pl ON playlist_tracks(playlist_id, position);
+-- places in playlists of songs whose file is gone, by path (see playlists.py)
+CREATE TABLE IF NOT EXISTS lost_playlist_tracks(
+    path TEXT NOT NULL, playlist_id INTEGER NOT NULL, position INTEGER NOT NULL
+);
 -- a folder linked to a YouTube playlist / album / channel, and the videos already handled for it
 CREATE TABLE IF NOT EXISTS folder_links(
     id INTEGER PRIMARY KEY, folder TEXT UNIQUE NOT NULL, url TEXT NOT NULL,

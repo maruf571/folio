@@ -15,7 +15,7 @@ from pathlib import Path
 
 import mutagen
 
-from . import db
+from . import db, playlists
 from .artwork import extract_embedded, find_folder_cover
 from .config import settings
 
@@ -258,6 +258,7 @@ class Scanner:
 
         c.execute("""INSERT OR REPLACE INTO lost_stars(path, created)
                      SELECT t.path, s.created FROM tracks t JOIN stars s ON s.item = 't' || t.id WHERE t.seen=0""")
+        playlists.remember_lost(c)
         c.execute("DELETE FROM tracks WHERE seen=0")
         c.execute("DELETE FROM folders WHERE seen=0")
         # SQLite reuses ids: a star left behind would turn up on some later, unrelated song.
@@ -268,7 +269,7 @@ class Scanner:
                      SELECT 't' || t.id, l.created FROM lost_stars l JOIN tracks t ON t.path = l.path""")
         c.execute("DELETE FROM lost_stars WHERE path IN (SELECT path FROM tracks)")
         self._rebuild_albums(c)
-        c.execute("DELETE FROM playlist_tracks WHERE track_id NOT IN (SELECT id FROM tracks)")
+        playlists.restore_lost(c)
         c.commit()
         self.count = count
         return c.execute("SELECT COUNT(*) FROM tracks WHERE tagged=0").fetchone()[0]

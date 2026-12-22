@@ -11,6 +11,7 @@
     <div class="brand">Folio</div>
     <nav class="tabs" role="tablist">
       <button class="tab active" data-view="library" role="tab">Library</button>
+      <button class="tab" data-view="playlists" role="tab">Playlists</button>
       <button class="tab" data-view="favorites" role="tab">Favorites</button>
       <button class="tab" data-view="download" role="tab">Download</button>
       <button class="tab" data-view="trash" role="tab">Trash</button>
@@ -35,12 +36,19 @@
             <button id="btn-random" class="primary" title="Play random songs from the whole library" hidden><svg class="i"><use href="#i-shuffle"/></svg><span>Play random</span></button>
             <button id="btn-play" class="primary" title="Play the selected songs, or everything here"><svg class="i"><use href="#i-play"/></svg><span>Play all</span></button>
             <button id="btn-enqueue" title="Add the selected songs, or everything here, to the queue"><svg class="i"><use href="#i-queue-add"/></svg><span>Queue all</span></button>
+            <button id="btn-pl-new" class="primary" hidden>New playlist</button>
+            <button id="btn-pl-rename" hidden>Rename</button>
+            <button id="btn-pl-delete" class="danger" hidden>Delete playlist</button>
             <button id="btn-link" title="Link this folder to a YouTube playlist, album or channel"><svg class="i"><use href="#i-link"/></svg><span class="wide-only">Link YouTube</span></button>
             <button id="btn-mkdir" title="New folder here"><svg class="i"><use href="#i-folder-add"/></svg><span class="wide-only">New folder</span></button>
             <label class="button" for="upload-input" title="Upload files here"><svg class="i"><use href="#i-upload"/></svg><span class="wide-only">Upload</span></label>
             <input type="file" id="upload-input" multiple accept="audio/*,image/*" hidden>
           </div>
         </div>
+        <nav class="shortcuts" id="shortcuts" aria-label="Song lists" hidden>
+          <a href="#recent" data-list="recent">Recently added</a>
+          <a href="#most-played" data-list="most-played">Most played</a>
+        </nav>
         <div class="link-bar" id="link-bar" hidden>
           <svg class="i"><use href="#i-link"/></svg>
           <div class="link-text">
@@ -55,10 +63,14 @@
           <label class="check-all"><input type="checkbox" id="check-all" aria-label="Select all"></label>
           <span id="lib-meta" class="muted"></span>
           <div class="sel-actions">
+            <button class="ghost small" id="btn-pl-up" data-needs="1+" title="Move up in the playlist">Up</button>
+            <button class="ghost small" id="btn-pl-down" data-needs="1+" title="Move down in the playlist">Down</button>
+            <button class="ghost small" id="btn-pl-add" data-needs="1+">Add to playlist</button>
             <button class="ghost small" id="btn-rename" data-needs="1">Rename</button>
             <button class="ghost small" id="btn-move" data-needs="1+">Move</button>
             <button class="ghost small" id="btn-tags" data-needs="audio1">Edit tags</button>
             <button class="ghost small danger" id="btn-delete" data-needs="1+">Delete</button>
+            <button class="ghost small danger" id="btn-pl-remove" data-needs="1+">Remove from playlist</button>
           </div>
         </div>
         <nav class="letters" id="letters" aria-label="Folders by first letter" hidden></nav>
@@ -192,6 +204,15 @@
       <input id="dlg-move-filter" type="search" placeholder="Filter folders" autocomplete="off">
       <ul class="folder-pick" id="dlg-move-list"></ul>
       <menu><button value="cancel">Cancel</button><button value="ok" class="primary" id="dlg-move-ok" disabled>Move here</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-pl">
+    <form method="dialog">
+      <h3>Add to playlist</h3>
+      <ul class="folder-pick" id="dlg-pl-list"></ul>
+      <label class="stack">New playlist<input id="dlg-pl-name" autocomplete="off" placeholder="Name"></label>
+      <menu><button value="cancel">Cancel</button><button value="ok" class="primary" id="dlg-pl-ok" disabled>Add</button></menu>
     </form>
   </dialog>
 

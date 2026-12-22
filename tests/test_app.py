@@ -484,3 +484,62 @@ def test_random_songs_come_from_the_whole_library_and_skip_broken_ones(client):
     assert all(e["audio"] and e["track"]["id"] for e in got)
     assert len(client.get("/api/random", params={"limit": 2}, auth=auth()).json()["entries"]) == 2
     assert client.get("/api/random").status_code == 401
+
+
+def test_playlists_in_the_web_ui_are_the_phone_apps_playlists(client):
+    for i in (1, 2, 3):
+        make_audio(client.music / "Mix" / "Disc" / f"m{i}.mp3", f"M{i}", "Mixer", "")
+    rescan(client)
+    get = lambda url: client.get(url, auth=auth()).json()
+    post = lambda url, **body: client.post(url, json=body, auth=auth())
+    titles = lambda: [e["track"]["title"] for e in get(f"/api/playlists/{pid}")["entries"]]
+
+    # a new playlist from a whole folder, then one song more; nothing is added twice
+    r = post("/api/playlists", name="  Road   trip ", paths=["Mix"]).json()
+    pid = r["id"]
+    assert (r["name"], r["added"], r["already"]) == ("Road trip", 3, 0) and titles() == ["M1", "M2", "M3"]
+    r = post(f"/api/playlists/{pid}/add", paths=["Mix/Disc/m2.mp3", "loose.mp3"]).json()
+    assert (r["added"], r["already"]) == (1, 1)
+    pl = ok(client, "getPlaylist", id=pid)["playlist"]
+    assert pl["name"] == "Road trip" and [s["title"] for s in pl["entry"]] == ["M1", "M2", "M3", "Loose Track"]
+
+    # reorder, but never overwrite a change a phone app made meanwhile
+    ids = [e["track"]["id"] for e in get(f"/api/playlists/{pid}")["entries"]]
+    assert post(f"/api/playlists/{pid}/order", ids=ids[::-1]).status_code == 200
+    assert titles() == ["Loose Track", "M3", "M2", "M1"]
+    ok(client, "updatePlaylist", playlistId=pid, songIndexToRemove=0)
+    assert post(f"/api/playlists/{pid}/order", ids=ids).status_code == 409 and titles() == ["M3", "M2", "M1"]
+
+    # a song that disappears and comes back returns to its place
+    src, away = client.music / "Mix/Disc/m2.mp3", client.music.parent / "m2-away.mp3"
+    src.rename(away)
+    rescan(client)
+    assert titles() == ["M3", "M1"]
+    away.rename(src)
+    rescan(client)
+    assert titles() == ["M3", "M2", "M1"]
+
+    assert post(f"/api/playlists/{pid}/remove", ids=[ids[0]]).status_code == 200 and titles() == ["M3", "M2"]
+    assert post(f"/api/playlists/{pid}/rename", name="Trip").json()["name"] == "Trip"
+    assert post(f"/api/playlists/{pid}/rename", name="  ").status_code == 400
+    assert [(p["name"], p["count"]) for p in get("/api/playlists")["entries"] if p["id"] == pid] == [("Trip", 2)]
+    assert post(f"/api/playlists/{pid}/delete").status_code == 200
+    assert client.get(f"/api/playlists/{pid}", auth=auth()).status_code == 404
+    assert src.exists() and client.get("/api/playlists").status_code == 401
+
+
+def test_recent_and_most_played(client):
+    make_audio(client.music / "Fresh.mp3", "Fresh", "New", "")
+    from folio import db
+    rescan(client)
+    # "added" has a resolution of one second, so make this song clearly the newest
+    db.conn().execute("UPDATE tracks SET created='2999-01-01T00:00:00.000Z' WHERE path='Fresh.mp3'")
+    db.conn().commit()
+    song = client.get("/api/recent", auth=auth()).json()["entries"][0]
+    assert song["path"] == "Fresh.mp3"
+    for _ in range(4):
+        assert client.post("/api/played", json={"id": song["track"]["id"]}, auth=auth()).status_code == 200
+    ok(client, "scrobble", id=f"t{song['track']['id']}")
+    top = client.get("/api/most-played", auth=auth()).json()["entries"]
+    assert (top[0]["path"], top[0]["plays"]) == ("Fresh.mp3", 5)
+    assert all(a["plays"] >= b["plays"] > 0 for a, b in zip(top, top[1:]))

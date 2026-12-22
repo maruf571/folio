@@ -7,7 +7,10 @@ const state = {
   path: "",
   find: "",        // library search text; while set, the table shows search results
   findMore: false,
-  fav: false,      // the Favorites tab: the same table, showing the favorite songs
+  // Other lists use the same table: "favorites", "recent", "most-played", "playlists" (all of
+  // them) or "playlist/5" (the songs in one). "" means a folder.
+  list: "",
+  listName: "",    // name of the open playlist
   entries: [],
   pages: new Map(),  // folder path -> { letter, page }, so going back returns to the same place
   selected: new Set(),
@@ -117,13 +120,16 @@ function markTab(name) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
 }
 
+const isList = (name) => /^(favorites|recent|most-played|playlists|playlist\/\d+)$/.test(name);
+const playlistId = () => (state.list.startsWith("playlist/") ? Number(state.list.slice(9)) : null);
+
 function showView(name) {
-  const view = name === "favorites" ? "library" : name;  // Favorites uses the Library page
+  const view = isList(name) ? "library" : name;  // these lists use the Library page
   document.body.dataset.view = view;
-  markTab(name);
+  markTab(name.startsWith("playlist/") ? "playlists" : name === "recent" || name === "most-played" ? "library" : name);
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
-  if (view === "library") state.fav = name === "favorites";
-  if (state.fav && state.find) { state.find = ""; $("#lib-find").value = ""; }
+  if (view === "library") state.list = isList(name) ? name : "";
+  if (state.list) { clearTimeout(findTimer); state.find = $("#lib-find").value = ""; }
   if (name === "download") { loadFolders(); pollJobs(); }
   if (name === "trash") loadTrash();
   if (view === "library") refreshList();
@@ -157,7 +163,7 @@ $("#btn-scan").addEventListener("click", () => guard(async () => {
 // ------------------------------------------------------------------ library
 
 async function loadDir(path) {
-  if (state.fav) { state.fav = false; markTab("library"); }
+  if (state.list) { state.list = ""; markTab("library"); }
   if (state.find) { state.find = ""; $("#lib-find").value = ""; }
   const loading = setTimeout(() => {  // only for slow loads, so fast ones don't flicker
     $("#empty-folder").hidden = true;
@@ -165,7 +171,7 @@ async function loadDir(path) {
   }, 300);
   await guard(async () => {
     const data = await api(`/api/list?path=${enc(path)}`);
-    if (state.fav) return;  // switched to Favorites meanwhile
+    if (state.list) return;  // switched to another list meanwhile
     state.path = data.path;
     state.entries = data.entries;
     state.art = data.art;
@@ -193,20 +199,28 @@ async function runFind() {
   });
 }
 
-async function loadFavorites() {
+async function loadList() {
+  const list = state.list, id = playlistId();
   await guard(async () => {
-    const data = await api("/api/favorites");
-    if (!state.fav) return;  // left the tab meanwhile
+    let data;
+    try {
+      data = await api(id ? `/api/playlists/${id}` : `/api/${list}`);
+    } catch (e) {
+      if (id && state.list === list) showView("playlists");  // e.g. deleted on the phone
+      throw e;
+    }
+    if (state.list !== list) return;  // left it meanwhile
     state.entries = data.entries;
+    state.listName = data.name || "";
     state.selected.clear();
     renderCrumbs();
     renderRows();
   });
 }
 
-// Reload whatever the table shows: favorites, the search results, or the current folder.
+// Reload whatever the table shows: a song list, the search results, or the current folder.
 function refreshList() {
-  if (state.fav) return loadFavorites();
+  if (state.list) return loadList();
   return state.find ? runFind() : loadDir(state.path);
 }
 
@@ -218,7 +232,7 @@ $("#lib-find").addEventListener("input", (e) => {
     return;
   }
   findTimer = setTimeout(() => {
-    if (state.fav) { state.fav = false; markTab("library"); }  // search covers the whole library
+    if (state.list) { state.list = ""; markTab("library"); }  // search covers the whole library
     state.find = q;
     runFind();
   }, 250);
@@ -242,9 +256,9 @@ function linkSummary(r) {
 }
 
 function renderLink() {
-  const link = state.find || state.fav ? null : state.link;
+  const link = state.find || state.list ? null : state.link;
   $("#link-bar").hidden = !link;
-  $("#btn-link").hidden = !!state.find || state.fav || !!link;
+  $("#btn-link").hidden = !!state.find || !!state.list || !!link;
   if (!link) return;
   const a = $("#link-url");
   a.href = link.url;
@@ -299,10 +313,13 @@ $("#btn-link-check").addEventListener("click", async () => {
 function renderCrumbs() {
   renderLink();
   const nav = $("#crumbs");
-  if (state.fav) {
-    $("#lib-title").textContent = "Favorites";
-    document.title = "Favorites · Folio";
-    nav.innerHTML = "";
+  if (state.list) {
+    const title = { favorites: "Favorites", playlists: "Playlists", recent: "Recently added",
+                    "most-played": "Most played" }[state.list] || state.listName;
+    $("#lib-title").textContent = title;
+    document.title = `${title} · Folio`;
+    nav.innerHTML = playlistId() ? `<a href="#playlists" data-list="playlists">Playlists</a>`
+      : state.list === "recent" || state.list === "most-played" ? `<a href="#/" data-path="">Music</a>` : "";
   } else if (state.find) {
     $("#lib-title").textContent = `Results for “${state.find}”`;
     const here = state.path ? state.path.split("/").pop() : "Music";
@@ -321,6 +338,10 @@ function renderCrumbs() {
     nav.innerHTML = links.join(`<span class="slash">/</span>`);
   }
   $$("#crumbs a").forEach((a) => {
+    if (a.dataset.list) {
+      a.addEventListener("click", (e) => { e.preventDefault(); showView(a.dataset.list); });
+      return;
+    }
     a.addEventListener("click", (e) => { e.preventDefault(); loadDir(a.dataset.path); });
     makeDropTarget(a, a.dataset.path);
   });
@@ -329,7 +350,7 @@ function renderCrumbs() {
 // A folder of songs with cover art (and no subfolders) is shown like an album:
 // big cover, numbered track list.
 function albumInfo() {
-  if (state.find || state.fav || state.entries.some((e) => e.type === "dir")) return null;
+  if (state.find || state.list || state.entries.some((e) => e.type === "dir")) return null;
   const songs = state.entries.filter(isAudio);
   const withArt = songs.find((e) => e.track?.has_art);  // the cover comes from the songs' own metadata
   if (!withArt) return null;
@@ -354,7 +375,7 @@ function letterOf(name) {
 // Which entries of the current list are on screen. `pages` is 0 for lists that aren't paged.
 function pageInfo() {
   const all = state.entries, dirs = all.filter((e) => e.type === "dir");
-  if (state.find || state.fav || dirs.length <= PAGE_SIZE) return { shown: all, pages: 0 };
+  if (state.find || state.list || dirs.length <= PAGE_SIZE) return { shown: all, pages: 0 };
   const letters = [...new Set(dirs.map((e) => letterOf(e.name)))];
   const view = state.pages.get(state.path) || { letter: "", page: 0 };
   const letter = letters.includes(view.letter) ? view.letter : "";  // its last folder may be gone
@@ -431,14 +452,20 @@ function renderRows() {
   state.metaHtml = (state.find
     ? [plural(state.entries.length, "result") + (state.findMore ? " (the first ones; add words to narrow down)" : "")]
     : [album?.artist && `By <strong>${esc(album.artist)}</strong>`, album?.year,
+       state.list === "playlists" && state.entries.length && plural(state.entries.length, "playlist"),
        dirs && plural(dirs, "folder"), songs.length && plural(songs.length, "song"), fmtLong(total)]
   ).filter(Boolean).join(" · ");
 
   const tbody = $("#file-rows");
   tbody.innerHTML = "";
-  $("#empty-folder").hidden = state.entries.length > 0 || !!state.find || state.fav;
-  $("#find-empty").hidden = state.entries.length > 0 || !(state.find || state.fav);
-  $("#find-empty").textContent = state.fav ? "No favorites yet. Click the heart next to a song to add it."
+  $("#empty-folder").hidden = state.entries.length > 0 || !!state.find || !!state.list;
+  $("#find-empty").hidden = state.entries.length > 0 || !(state.find || state.list);
+  $("#find-empty").textContent = state.list ? {
+    favorites: "No favorites yet. Click the heart next to a song to add it.",
+    recent: "No songs in the library yet.",
+    "most-played": "Nothing here yet. Songs show up once you've listened to at least half of them.",
+    playlists: "No playlists yet. Create one here, or select songs in the Library and choose Add to playlist.",
+  }[state.list] || "This playlist is empty. Select songs or folders in the Library and choose Add to playlist."
     : `No folders or songs match “${state.find}”.`;
   const info = pageInfo();
   renderPager(info);
@@ -446,13 +473,17 @@ function renderRows() {
   for (const e of info.shown) {
     const tr = document.createElement("tr");
     tr.dataset.path = e.path;
-    tr.draggable = true;
-    tr.className = e.type === "dir" ? "is-dir" : e.audio ? "is-song" : "is-file";
+    tr.draggable = e.type !== "playlist";
+    tr.className = e.type === "dir" || e.type === "playlist" ? "is-dir" : e.audio ? "is-song" : "is-file";
     const t = e.track;
     let lead, main, sub = "";
     if (e.type === "dir") {
       lead = `<span class="thumb folder">${icon("folder")}</span>`;  // folders: icon and name only
       main = `<a href="#/${esc(e.path)}" class="open title">${esc(e.name)}</a>`;
+    } else if (e.type === "playlist") {
+      lead = `<span class="thumb folder">${icon("list")}</span>`;
+      main = `<a href="#${esc(e.path)}" class="open title">${esc(e.name)}</a>`;
+      sub = [plural(e.count, "song"), fmtLong(e.duration)].filter(Boolean).join(" · ");
     } else if (e.audio) {
       n += 1;
       lead = album ? `<span class="num">${t?.track_no || n}</span>`
@@ -460,20 +491,26 @@ function renderRows() {
         : `<span class="thumb">${icon("note")}</span>`;
       main = `<button class="play title" title="Play">${esc(t?.title || e.name)}</button>`;
       const artist = t?.artist || "";
-      sub = album ? (artist && artist !== album.artist ? artist : "") : [artist, t?.album].filter(Boolean).join(" · ");
+      sub = album ? (artist && artist !== album.artist ? artist : "")
+        : [e.plays && plural(e.plays, "play"), artist, t?.album].filter(Boolean).join(" · ");
     } else {
       lead = `<span class="thumb">▢</span>`;
       main = `<span class="title plain">${esc(e.name)}</span>`;
       sub = fmtSize(e.size);
     }
-    const where = (state.find || state.fav) && e.dir !== undefined
+    const where = (state.find || state.list) && e.dir !== undefined
       ? `<a class="where" href="#/${esc(e.dir)}" data-path="${esc(e.dir)}">in ${esc(e.dir || "Music")}</a>` : "";
     tr.innerHTML = `
-      <td class="c-check"><input type="checkbox" aria-label="Select ${esc(e.name)}"></td>
+      <td class="c-check">${e.type === "playlist" ? "" : `<input type="checkbox" aria-label="Select ${esc(e.name)}">`}</td>
       <td class="c-lead">${lead}</td>
       <td class="c-name">${main}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}${where}</td>
       <td class="c-fav">${t?.id ? `<button class="ghost heart">${icon("heart")}</button>` : ""}</td>
       <td class="c-num">${e.type === "dir" ? "" : fmtDuration(t?.duration)}</td>`;
+    if (e.type === "playlist") {
+      tr.addEventListener("click", (ev) => { ev.preventDefault(); showView(e.path); });
+      tbody.append(tr);
+      continue;
+    }
     if (e.type !== "dir") tr.title = `${e.name} · ${fmtSize(e.size)}`;
     const cb = $("input", tr);
     cb.addEventListener("change", () => toggleSelect(e.path, cb.checked));
@@ -495,11 +532,131 @@ function renderRows() {
       ev.dataTransfer.effectAllowed = "move";
     });
     if (e.type === "dir") makeDropTarget(tr, e.path);
+    if (playlistId()) makeOrderTarget(tr, e.path);
     tbody.append(tr);
   }
   $("#lib-body").scrollTop = 0;
   updateActions();
   markPlayingRow();
+}
+
+// ------------------------------------------------------------------ playlists
+
+$$("#shortcuts a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); showView(a.dataset.list); }));
+
+$("#btn-pl-new").addEventListener("click", async () => {
+  const name = await askName("New playlist");
+  if (!name) return;
+  await guard(async () => {
+    const r = await api("/api/playlists", { json: { name } });
+    showView(`playlist/${r.id}`);
+  });
+});
+
+$("#btn-pl-rename").addEventListener("click", async () => {
+  const id = playlistId(), name = await askName("Rename playlist", state.listName);
+  if (!name || name === state.listName) return;
+  await guard(async () => {
+    await api(`/api/playlists/${id}/rename`, { json: { name } });
+    await refreshList();
+  });
+});
+
+$("#btn-pl-delete").addEventListener("click", async () => {
+  const id = playlistId();
+  if (!(await confirmBox("Delete this playlist?", `“${state.listName}” will be deleted here and in your phone apps. The songs stay in your library.`, "Delete playlist"))) return;
+  await guard(async () => {
+    await api(`/api/playlists/${id}/delete`, { method: "POST" });
+    toast("Playlist deleted");
+    showView("playlists");
+  });
+});
+
+$("#btn-pl-add").addEventListener("click", async () => {
+  const paths = selectedEntries().map((e) => e.path);
+  const list = $("#dlg-pl-list"), name = $("#dlg-pl-name"), okBtn = $("#dlg-pl-ok");
+  await guard(async () => {
+    const { entries } = await api("/api/playlists");
+    let chosen = null;
+    const paint = () => {
+      $$("li", list).forEach((li) => li.classList.toggle("chosen", Number(li.dataset.id) === chosen));
+      okBtn.disabled = !chosen && !name.value.trim();
+    };
+    list.hidden = !entries.length;
+    list.innerHTML = entries.map((p) => `<li data-id="${p.id}">${esc(p.name)} <span class="muted small">${plural(p.count, "song")}</span></li>`).join("");
+    $$("li", list).forEach((li) => {
+      li.addEventListener("click", () => { chosen = Number(li.dataset.id); name.value = ""; paint(); });
+      li.addEventListener("dblclick", () => $("#dlg-pl").close("ok"));
+    });
+    name.value = "";
+    name.oninput = () => { chosen = null; paint(); };
+    paint();
+    if (!(await openDialog($("#dlg-pl")))) return;
+    const r = chosen ? await api(`/api/playlists/${chosen}/add`, { json: { paths } })
+      : await api("/api/playlists", { json: { name: name.value, paths } });
+    toast(`${r.added ? `Added ${plural(r.added, "song")} to` : "No new songs for"} “${r.name}”`
+      + (r.already ? ` (${r.already} already there)` : ""));
+    clearSelection();
+    updateActions();
+    if (playlistId() === r.id) loadList();
+  });
+});
+
+$("#btn-pl-remove").addEventListener("click", () => guard(async () => {
+  const sel = selectedEntries();
+  await api(`/api/playlists/${playlistId()}/remove`, { json: { ids: sel.map((e) => e.track.id) } });
+  toast(`Removed ${plural(sel.length, "song")} from the playlist`);
+  await refreshList();
+}));
+
+// Show the new order at once, then save it.
+async function reorder(entries) {
+  const body = $("#lib-body"), top = body.scrollTop, keep = [...state.selected];
+  state.entries = entries;
+  renderRows();
+  keep.forEach((p) => toggleSelect(p, true));
+  body.scrollTop = top;
+  try {
+    await api(`/api/playlists/${playlistId()}/order`, { json: { ids: entries.map((e) => e.track.id) } });
+  } catch (e) {
+    toast(e.message, true);
+    refreshList();
+  }
+}
+
+function moveSelected(step) {
+  const list = [...state.entries], picked = (e) => state.selected.has(e.path);
+  const order = list.map((_, i) => i);
+  if (step > 0) order.reverse();
+  for (const i of order) {  // each picked song swaps with its neighbour, unless that is picked too
+    const j = i + step;
+    if (picked(list[i]) && list[j] && !picked(list[j])) [list[i], list[j]] = [list[j], list[i]];
+  }
+  reorder(list);
+}
+$("#btn-pl-up").addEventListener("click", () => moveSelected(-1));
+$("#btn-pl-down").addEventListener("click", () => moveSelected(1));
+
+// Inside a playlist, dropping rows on another row puts them before or after it.
+function makeOrderTarget(tr, path) {
+  const clear = () => tr.classList.remove("drop-before", "drop-after");
+  const after = (ev) => { const r = tr.getBoundingClientRect(); return ev.clientY > r.top + r.height / 2; };
+  tr.addEventListener("dragover", (ev) => {
+    if (!ev.dataTransfer.types.includes("application/x-folio-paths")) return;
+    ev.preventDefault();
+    clear();
+    tr.classList.add(after(ev) ? "drop-after" : "drop-before");
+  });
+  tr.addEventListener("dragleave", clear);
+  tr.addEventListener("drop", (ev) => {
+    clear();
+    if (!ev.dataTransfer.types.includes("application/x-folio-paths")) return;
+    ev.preventDefault();
+    if (state.selected.has(path)) return;
+    const moved = selectedEntries(), rest = state.entries.filter((e) => !state.selected.has(e.path));
+    rest.splice(rest.findIndex((e) => e.path === path) + (after(ev) ? 1 : 0), 0, ...moved);
+    reorder(rest);
+  });
 }
 
 // ------------------------------------------------------------------ favorites
@@ -517,7 +674,7 @@ async function toggleFavorite(track) {
     const r = await api("/api/favorites", { json: { id: track.id, on: !track.favorite } });
     // the same song can be in the list and, as a copy, in the queue
     for (const e of [...state.entries, ...player.queue]) if (e.track?.id === r.id) e.track.favorite = r.favorite;
-    if (state.fav && !r.favorite) {
+    if (state.list === "favorites" && !r.favorite) {
       const body = $("#lib-body"), top = body.scrollTop;
       state.entries = state.entries.filter((e) => e.track.id !== r.id);
       state.selected.forEach((p) => { if (!state.entries.some((e) => e.path === p)) state.selected.delete(p); });
@@ -525,8 +682,8 @@ async function toggleFavorite(track) {
       renderRows();
       keep.forEach((p) => toggleSelect(p, true));
       body.scrollTop = top;
-    } else if (state.fav) {
-      loadFavorites();  // added from the player bar while looking at the list
+    } else if (state.list === "favorites") {
+      loadList();  // added from the player bar while looking at the list
     }
     $$(`.heart[data-track="${r.id}"]`).forEach((b) => paintHeart(b, r));
     toast(r.favorite ? "Added to favorites" : "Removed from favorites");
@@ -540,7 +697,8 @@ $("#player-fav").addEventListener("click", () => {
 
 function clearSelection() {
   state.selected.clear();
-  $$("#file-rows tr").forEach((tr) => { tr.classList.remove("selected"); $("input", tr).checked = false; });
+  $$("#file-rows tr").forEach((tr) => tr.classList.remove("selected"));
+  $$("#file-rows input").forEach((cb) => { cb.checked = false; });
 }
 
 function toggleSelect(path, on) {
@@ -568,7 +726,7 @@ function updateActions() {
   const all = $("#check-all");
   all.checked = sel.length > 0 && sel.length === pageInfo().shown.length;
   all.indeterminate = sel.length > 0 && !all.checked;
-  all.disabled = !state.entries.length;
+  all.disabled = !state.entries.length || state.list === "playlists";
   const selAudio = sel.filter(isAudio).length;
   const anyAudio = state.entries.some(isAudio);
   $("#btn-play").disabled = !anyAudio;
@@ -576,7 +734,17 @@ function updateActions() {
   $("#btn-enqueue").disabled = !anyAudio;
   $("#btn-enqueue span").textContent = selAudio ? `Queue ${selAudio}` : "Queue all";
   // New folder and upload go into the current folder, which a results list doesn't have.
-  const noFolder = !!state.find || state.fav;
+  const noFolder = !!state.find || !!state.list;
+  $("#btn-mkdir").hidden = $("label[for=upload-input]").hidden = !!state.list;
+  $("#shortcuts").hidden = noFolder || state.path !== "";
+  // Playlists: what can be done with the list, and with songs in it. Delete would trash the
+  // file itself, so inside a playlist there is only Remove from playlist.
+  const all_ = state.list === "playlists", one = !!playlistId();
+  $("#btn-play").hidden = $("#btn-enqueue").hidden = all_;
+  $("#btn-pl-new").hidden = !all_;
+  $("#btn-pl-rename").hidden = $("#btn-pl-delete").hidden = !one;
+  $("#btn-pl-up").hidden = $("#btn-pl-down").hidden = $("#btn-pl-remove").hidden = !one;
+  $("#btn-delete").hidden = $("#btn-move").hidden = $("#btn-rename").hidden = one;
   $("#btn-mkdir").disabled = noFolder;
   $("#btn-random").hidden = noFolder || state.path !== "";
   $("label[for=upload-input]").classList.toggle("disabled", noFolder);
@@ -707,7 +875,7 @@ zone.addEventListener("drop", (e) => {
 });
 
 async function uploadFiles(files) {
-  if (state.find || state.fav) { toast("Open a folder first, then upload into it"); return; }
+  if (state.find || state.list) { toast("Open a folder first, then upload into it"); return; }
   if (!files.length) return;
   const fd = new FormData();
   fd.append("path", state.path);
@@ -803,6 +971,7 @@ async function addRandom() {
 function playCurrent() {
   const entry = currentEntry();
   if (!entry) return;
+  player.counted = false;
   audioEl.src = `/api/raw?path=${enc(entry.path)}`;
   audioEl.play().catch(() => {});
   $("#player").hidden = false;
@@ -933,6 +1102,12 @@ audioEl.addEventListener("durationchange", () => {
 });
 audioEl.addEventListener("timeupdate", () => {
   $("#player-prev").disabled = player.pos <= 0 && audioEl.currentTime <= 3;
+  // half the song, or four minutes of a long one, counts as a play (as phone apps do)
+  if (!player.counted && audioEl.duration && audioEl.currentTime >= Math.min(audioEl.duration / 2, 240)) {
+    player.counted = true;
+    const id = currentEntry()?.track?.id;
+    if (id) api("/api/played", { json: { id } }).catch(() => {});
+  }
   if (seeking) return;
   $("#p-cur").textContent = fmtDuration(audioEl.currentTime) || "0:00";
   seekEl.value = audioEl.duration ? (1000 * audioEl.currentTime) / audioEl.duration : 0;
@@ -1279,7 +1454,7 @@ $("#btn-empty-trash").addEventListener("click", async () => {
 
 function start() {
   const h = decodeURIComponent(location.hash.slice(1));
-  if (h === "favorites" || h === "download" || h === "trash") showView(h);
+  if (isList(h) || h === "download" || h === "trash") showView(h);
   else { state.path = h.startsWith("/") ? h.slice(1) : ""; showView("library"); }
   renderQueue();
   refreshStatus();

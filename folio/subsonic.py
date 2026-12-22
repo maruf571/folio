@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, db
+from . import __version__, db, playlists
 from .artwork import extract_embedded, resized
 from .config import settings
 from .scanner import content_type, scanner
@@ -603,7 +603,7 @@ def _playlist(c, pid: int, with_entries: bool) -> dict:
         raise not_found("Playlist")
     entries = [
         song(r) for r in c.execute(
-            f"{TRACK_SQL} JOIN playlist_tracks pt ON pt.track_id = t.id WHERE pt.playlist_id=? ORDER BY pt.position",
+            f"{TRACK_SQL} JOIN playlist_tracks pt ON pt.track_id = t.id WHERE pt.playlist_id=? ORDER BY pt.position, pt.rowid",
             (pid,),
         )
     ]
@@ -637,10 +637,7 @@ def h_get_playlist(p, c):
 
 
 def _set_tracks(c, pid: int, song_ids: list[str]) -> None:
-    c.execute("DELETE FROM playlist_tracks WHERE playlist_id=?", (pid,))
-    for pos, raw in enumerate(song_ids):
-        _, n = parse_id(raw, "t")
-        c.execute("INSERT INTO playlist_tracks(playlist_id, position, track_id) VALUES(?,?,?)", (pid, pos, n))
+    playlists.set_tracks(c, pid, [parse_id(raw, "t")[1] for raw in song_ids])
 
 
 def h_create_playlist(p, c):
@@ -652,10 +649,8 @@ def h_create_playlist(p, c):
             c.execute("UPDATE playlists SET name=? WHERE id=?", (p.get("name"), pid))
     else:
         name = p.req("name")
-        pid = c.execute("INSERT INTO playlists(name, created, changed) VALUES(?,?,?)",
-                        (name, db.now(), db.now())).lastrowid
+        pid = playlists.create(c, name)
     _set_tracks(c, pid, p.all("songId"))
-    c.execute("UPDATE playlists SET changed=? WHERE id=?", (db.now(), pid))
     c.commit()
     return {"playlist": _playlist(c, pid, True)}
 
@@ -673,20 +668,17 @@ def h_update_playlist(p, c):
         c.execute("UPDATE playlists SET comment=? WHERE id=?", (p.get("comment"), pid))
     if p.get("public") is not None:
         c.execute("UPDATE playlists SET public=? WHERE id=?", (int(p.bool("public")), pid))
-    current = [f"t{r['track_id']}" for r in
-               c.execute("SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position", (pid,))]
+    current = [f"t{i}" for i in playlists.track_ids(c, pid)]
     remove = {int(i) for i in p.all("songIndexToRemove") if i.isdigit()}
     current = [s for i, s in enumerate(current) if i not in remove] + p.all("songIdToAdd")
     _set_tracks(c, pid, current)
-    c.execute("UPDATE playlists SET changed=? WHERE id=?", (db.now(), pid))
     c.commit()
     return {}
 
 
 def h_delete_playlist(p, c):
     pid = p.int("id")
-    c.execute("DELETE FROM playlist_tracks WHERE playlist_id=?", (pid,))
-    c.execute("DELETE FROM playlists WHERE id=?", (pid,))
+    playlists.delete(c, pid)
     c.commit()
     return {}
 

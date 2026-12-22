@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from . import db
 from .artwork import IMAGE_EXT
 from .config import settings
-from . import links
+from . import links, playlists
 from .downloader import downloader, resolve_folder, search
 from .names import find_in_library
 from .scanner import content_type, is_audio, scanner
@@ -196,6 +196,10 @@ def _song_entry(t) -> dict:
     }
 
 
+class PathsBody(BaseModel):
+    paths: list[str]
+
+
 class FavoriteBody(BaseModel):
     id: int
     on: bool
@@ -222,6 +226,156 @@ def set_favorite(body: FavoriteBody):
         c.execute("DELETE FROM stars WHERE item=?", (f"t{body.id}",))
     c.commit()
     return {"id": body.id, "favorite": body.on}
+
+
+SONG_COLUMNS = "t.id, t.path, t.title, t.artist, t.album, t.duration, t.bitrate, t.has_art, t.size, t.mtime"
+SONG_FAVORITE = "EXISTS (SELECT 1 FROM stars WHERE item = 't' || t.id) AS favorite"
+
+
+@router.get("/recent")
+def recent():
+    """The songs added to the library last, newest first."""
+    rows = db.conn().execute(
+        f"""SELECT {SONG_COLUMNS}, {SONG_FAVORITE} FROM tracks t
+            ORDER BY t.created DESC, t.mtime DESC, t.path LIMIT 100""")
+    return {"entries": [_song_entry(t) for t in rows]}
+
+
+@router.get("/most-played")
+def most_played():
+    """The songs played most, here and in Subsonic apps."""
+    rows = db.conn().execute(
+        f"""SELECT {SONG_COLUMNS}, t.play_count, {SONG_FAVORITE} FROM tracks t
+            WHERE t.play_count > 0 ORDER BY t.play_count DESC, t.last_played DESC LIMIT 100""")
+    return {"entries": [{**_song_entry(t), "plays": t["play_count"]} for t in rows]}
+
+
+class PlayedBody(BaseModel):
+    id: int
+
+
+@router.post("/played")
+def played(body: PlayedBody):
+    """The web player calls this once a song has been listened to, like a phone app's scrobble."""
+    c = db.conn()
+    c.execute("UPDATE tracks SET play_count = play_count + 1, last_played = ? WHERE id=?", (db.now(), body.id))
+    c.commit()
+    return {}
+
+
+# ---------------------------------------------------------------- playlists
+
+class PlaylistBody(BaseModel):
+    name: str
+    paths: list[str] = []
+
+
+class IdsBody(BaseModel):
+    ids: list[int]
+
+
+def _playlist_name(name: str) -> str:
+    name = " ".join((name or "").split())[:200]
+    if not name:
+        raise HTTPException(400, "Name required")
+    return name
+
+
+def _playlist(c, pid: int):
+    pl = c.execute("SELECT id, name FROM playlists WHERE id=?", (pid,)).fetchone()
+    if pl is None:
+        raise HTTPException(404, "That playlist no longer exists")
+    return pl
+
+
+def _add_songs(c, pid: int, paths: list[str]) -> dict:
+    """Adds songs, and all songs inside folders, at the end. Songs already there aren't added twice."""
+    current = playlists.track_ids(c, pid)
+    ids, have = playlists.expand(c, paths), set(current)
+    new = [i for i in ids if i not in have]
+    if new:
+        playlists.set_tracks(c, pid, current + new)
+    return {"added": len(new), "already": len(ids) - len(new)}
+
+
+@router.get("/playlists")
+def list_playlists():
+    rows = db.conn().execute(
+        """SELECT p.id, p.name, COUNT(t.id) AS n, COALESCE(SUM(t.duration), 0) AS duration
+           FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+           LEFT JOIN tracks t ON t.id = pt.track_id
+           GROUP BY p.id ORDER BY p.name COLLATE NOCASE""")
+    return {"entries": [{"type": "playlist", "id": r["id"], "name": r["name"], "path": f"playlist/{r['id']}",
+                         "count": r["n"], "duration": r["duration"]} for r in rows]}
+
+
+@router.post("/playlists")
+def create_playlist(body: PlaylistBody):
+    c = db.conn()
+    name = _playlist_name(body.name)
+    pid = playlists.create(c, name)
+    added = _add_songs(c, pid, body.paths)
+    c.commit()
+    return {"id": pid, "name": name, **added}
+
+
+@router.get("/playlists/{pid}")
+def get_playlist(pid: int):
+    c = db.conn()
+    pl = _playlist(c, pid)
+    rows = c.execute(
+        f"""SELECT {SONG_COLUMNS}, {SONG_FAVORITE} FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+            WHERE pt.playlist_id=? ORDER BY pt.position, pt.rowid""", (pid,))
+    return {"id": pid, "name": pl["name"], "entries": [_song_entry(t) for t in rows]}
+
+
+@router.post("/playlists/{pid}/rename")
+def rename_playlist(pid: int, body: PlaylistBody):
+    c = db.conn()
+    _playlist(c, pid)
+    name = _playlist_name(body.name)
+    c.execute("UPDATE playlists SET name=?, changed=? WHERE id=?", (name, db.now(), pid))
+    c.commit()
+    return {"id": pid, "name": name}
+
+
+@router.post("/playlists/{pid}/delete")
+def delete_playlist(pid: int):
+    c = db.conn()
+    _playlist(c, pid)
+    playlists.delete(c, pid)
+    c.commit()
+    return {}
+
+
+@router.post("/playlists/{pid}/add")
+def add_to_playlist(pid: int, body: PathsBody):
+    c = db.conn()
+    pl = _playlist(c, pid)
+    added = _add_songs(c, pid, body.paths)
+    c.commit()
+    return {"id": pid, "name": pl["name"], **added}
+
+
+@router.post("/playlists/{pid}/remove")
+def remove_from_playlist(pid: int, body: IdsBody):
+    c = db.conn()
+    _playlist(c, pid)
+    gone = set(body.ids)
+    playlists.set_tracks(c, pid, [i for i in playlists.track_ids(c, pid) if i not in gone])
+    c.commit()
+    return {}
+
+
+@router.post("/playlists/{pid}/order")
+def order_playlist(pid: int, body: IdsBody):
+    c = db.conn()
+    _playlist(c, pid)
+    if sorted(playlists.track_ids(c, pid)) != sorted(body.ids):  # e.g. a phone app added a song meanwhile
+        raise HTTPException(409, "The playlist was changed somewhere else, so it was loaded again")
+    playlists.set_tracks(c, pid, body.ids)
+    c.commit()
+    return {}
 
 
 @router.get("/folders")
@@ -294,9 +448,6 @@ class MoveBody(BaseModel):
     paths: list[str]
     dest: str
 
-
-class PathsBody(BaseModel):
-    paths: list[str]
 
 
 @router.post("/mkdir")
