@@ -1,4 +1,4 @@
-"""Folders linked to a YouTube playlist, album or channel; "check" lists what's new.
+"""Folders linked to a YouTube, SoundCloud or Spotify list of songs; "check" lists what's new.
 
 A check downloads nothing: it returns the new songs, and download() queues the chosen ones.
 There is no timer; a check runs only when it's asked for.
@@ -15,15 +15,11 @@ from urllib.parse import urlparse
 from . import db
 from .downloader import Job, downloader, parse_youtube_url, resolve_folder, search
 from .names import folder_titles, norm
+from .sources import is_youtube, parse_spotify_url, soundcloud_list
 
 log = logging.getLogger("folio.links")
 
 MAX_ENTRIES = 1000  # songs read from one link per check
-
-
-def is_youtube(url: str) -> bool:
-    host = urlparse(url.strip()).netloc.lower().split(":")[0]
-    return host in ("youtu.be", "youtube.com") or host.endswith(".youtube.com")
 
 
 def get(folder: str) -> dict | None:
@@ -52,9 +48,14 @@ def set_link(folder: str, url: str) -> dict:
 
 
 def list_url(url: str) -> str | None:
-    """The link to keep for a folder: a playlist, album or channel. None for anything else
-    (a single video, an endless mix, another site)."""
+    """The link to keep for a folder: a playlist, album, channel or artist. None for anything
+    else (a single song, an endless mix, another site)."""
     url = url.strip()
+    kind, sid = parse_spotify_url(url)
+    if kind:
+        return f"https://open.spotify.com/{kind}/{sid}" if kind != "track" else None
+    if soundcloud_list(url):
+        return soundcloud_list(url)
     if not is_youtube(url):
         return None
     vid, playlist = parse_youtube_url(url)
@@ -101,7 +102,7 @@ def check(folder: str) -> dict:
     """Read the link's song list and return the songs the folder doesn't have yet."""
     link = get(folder)
     if not link:
-        raise ValueError("this folder has no YouTube link")
+        raise ValueError("this folder has no link")
     dest = resolve_folder(folder)
     if not dest.is_dir():  # deleted or moved outside Folio: don't recreate it
         raise ValueError("the folder no longer exists")
@@ -120,7 +121,7 @@ def check(folder: str) -> dict:
             already += 1
             _remember(link["id"], e["id"])  # matched by name: no need to look at it again
             continue
-        new.append({"id": e["id"], "title": e["title"], "channel": e.get("channel"), "duration": e.get("duration")})
+        new.append({"id": e["id"], "url": e["url"], "title": e["title"], "channel": e.get("channel"), "duration": e.get("duration")})
     result = {"found": len(entries), "new": len(new), "already": already}
     c.execute("UPDATE folder_links SET last_check = ?, last_result = ? WHERE id = ?",
               (db.now(), json.dumps(result), link["id"]))
@@ -133,11 +134,11 @@ def download(folder: str, songs: list[dict]) -> int:
     """Queue the songs chosen from a check. Returns how many."""
     link = get(folder)
     if not link:
-        raise ValueError("this folder has no YouTube link")
+        raise ValueError("this folder has no link")
     if not resolve_folder(folder).is_dir():
         raise ValueError("the folder no longer exists")
     for s in songs:
-        downloader.enqueue(f"https://www.youtube.com/watch?v={s['id']}", folder, label=s["title"], link_id=link["id"])
+        downloader.enqueue(s["url"], folder, label=s["title"], link_id=link["id"], video_id=s["id"])
     return len(songs)
 
 

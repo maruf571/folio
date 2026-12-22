@@ -20,6 +20,7 @@ from . import links, playlists
 from .downloader import downloader, resolve_folder, search
 from .names import find_in_library
 from .scanner import content_type, is_audio, scanner
+from .sources import expand, is_supported
 
 _basic = HTTPBasic(realm="Folio")
 
@@ -683,12 +684,13 @@ def yt_search(q: str, source: str = "music"):
     if not q.strip():
         return {"results": []}
     try:
+        q = expand(q)
         results = search(q, source)
     except Exception as e:
         raise HTTPException(502, f"Search failed: {str(e)[:300]}")
     for r in results:  # songs that look like they're already in the library (by name)
         r["in_library"] = find_in_library(r["guess_title"], r["guess_artist"])
-    return {"results": results}
+    return {"results": results, "source": q if is_supported(q) else None}
 
 
 @router.post("/downloads")
@@ -735,10 +737,13 @@ def set_link(body: LinkBody):
     d = resolve(body.folder)
     if not d.is_dir():
         raise HTTPException(400, "Not a folder")
-    url = (body.url or "").strip()
-    if not links.is_youtube(url):
-        raise HTTPException(400, "Paste a YouTube or YouTube Music link")
-    return links.set_link(rel_of(d), url)
+    try:
+        url = expand(body.url or "")
+    except Exception as e:
+        raise HTTPException(400, f"Could not open the link: {str(e)[:300]}")
+    if not is_supported(url):
+        raise HTTPException(400, "Paste a YouTube, SoundCloud or Spotify link")
+    return links.set_link(rel_of(d), links.list_url(url) or url)
 
 
 @router.post("/links/remove")
@@ -754,12 +759,13 @@ def check_link(body: LinkBody):
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
-        raise HTTPException(502, f"Could not read the YouTube link: {str(e)[:300]}")
+        raise HTTPException(502, f"Could not read the link: {str(e)[:300]}")
 
 
 class LinkSong(BaseModel):
-    id: str = Field(pattern=r"^[\w-]{11}$")
+    id: str = Field(pattern=r"^[\w-]{1,40}$")
     title: str
+    url: str
 
 
 class LinkDownloadBody(BaseModel):
@@ -769,6 +775,8 @@ class LinkDownloadBody(BaseModel):
 
 @router.post("/links/download")
 def download_link_songs(body: LinkDownloadBody):
+    if not all(is_supported(s.url) for s in body.songs):
+        raise HTTPException(400, "Only YouTube, SoundCloud and Spotify songs can be downloaded")
     try:
         return {"queued": links.download(rel_of(resolve(body.folder)), [s.model_dump() for s in body.songs])}
     except ValueError as e:

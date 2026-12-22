@@ -290,7 +290,7 @@ function checkingLinks(on) {  // one check at a time, whichever button started i
 // Show the new songs a check found, [{folder, songs}], and download the ones picked.
 async function chooseNew(groups) {
   const all = groups.flatMap((g) => g.songs.map((s) => ({ ...s, folder: g.folder })));
-  $("#dlg-new-title").textContent = `${plural(all.length, "new song")} on YouTube`;
+  $("#dlg-new-title").textContent = `${plural(all.length, "new song")} found`;
   let i = 0;
   $("#dlg-new-list").innerHTML = groups.map((g) => `<h4>${esc(folderLabel(g.folder))}</h4>` + g.songs.map((s) => `
     <label><input type="checkbox" data-i="${i++}"><span class="t">${esc(s.title)}</span>
@@ -311,7 +311,7 @@ async function chooseNew(groups) {
   if (!(await openDialog($("#dlg-new")))) return;
   const songs = picked();
   for (const g of groups) {
-    const mine = songs.filter((s) => s.folder === g.folder).map(({ id, title }) => ({ id, title }));
+    const mine = songs.filter((s) => s.folder === g.folder).map(({ id, title, url }) => ({ id, title, url }));
     if (mine.length) await api("/api/links/download", { json: { folder: g.folder, songs: mine } });
   }
   toast(`${plural(songs.length, "song")} queued · see the Download tab`);
@@ -321,7 +321,7 @@ async function chooseNew(groups) {
 $("#btn-link").addEventListener("click", editLink);
 $("#btn-link-edit").addEventListener("click", editLink);
 $("#btn-link-remove").addEventListener("click", async () => {
-  if (!(await confirmBox("Unlink this folder?", "The songs stay. Folio just stops checking the YouTube link for new ones.", "Unlink"))) return;
+  if (!(await confirmBox("Unlink this folder?", "The songs stay. Folio just forgets the link.", "Unlink"))) return;
   await guard(async () => {
     await api("/api/links/remove", { json: { folder: state.path } });
     state.link = null;
@@ -1319,9 +1319,9 @@ $("#search-form").addEventListener("submit", async (e) => {
   box.innerHTML = `<div class="empty">Searching…</div>`;
   $("#btn-download-all").hidden = true;
   await guard(async () => {
-    const { results } = await api(`/api/search?q=${enc(q)}&source=${$("#search-source").value}`);
+    const { results, source } = await api(`/api/search?q=${enc(q)}&source=${$("#search-source").value}`);
     state.results = results;
-    state.source = /^https?:/.test(q) ? q : null;  // a pasted playlist gets linked to the folder
+    state.source = source;  // the pasted link, if any: a playlist gets linked to the folder
     renderResults();
   });
   if (!state.results.length) box.innerHTML = `<div class="empty">No results.</div>`;
@@ -1331,11 +1331,15 @@ function renderResults() {
   const box = $("#results");
   box.innerHTML = "";
   $("#btn-download-all").hidden = state.results.length < 2;
+  const note = $("#spotify-note"), spotify = /open\.spotify\.com/.test(state.source || "") && state.results.length;
+  note.hidden = !spotify;
+  note.textContent = "Spotify songs are downloaded from YouTube Music."
+    + (state.results.length >= 100 ? " Spotify shows only the first 100 songs of a list." : "");
   for (const r of state.results) {
     const el = document.createElement("div");
     el.className = "result";
     el.innerHTML = `
-      <img loading="lazy" src="${esc(r.thumbnail)}" alt="">
+      ${r.thumbnail ? `<img loading="lazy" src="${esc(r.thumbnail)}" alt="">` : `<span class="no-img">${icon("note")}</span>`}
       <div class="meta">
         <div class="title">${esc(r.title)}</div>
         <div class="sub">${esc([r.channel, fmtDuration(r.duration)].filter(Boolean).join(" · "))}</div>
@@ -1343,7 +1347,7 @@ function renderResults() {
             title="Looks like you have it: ${esc(r.in_library)}">✓ In library · ${esc(r.in_library.includes("/") ? r.in_library.split("/").slice(0, -1).join("/") : "Music")}</a>` : ""}
       </div>
       <div class="btns">
-        <a class="button ghost small" href="${esc(r.url)}" target="_blank" rel="noopener" title="Open on YouTube">↗</a>
+        <a class="button ghost small" href="${esc(r.url)}" target="_blank" rel="noopener" title="Open the original page">↗</a>
         <button class="ghost small edit" title="Choose title, artist and folder">Edit…</button>
         <button class="primary small get">Download</button>
       </div>`;
@@ -1363,7 +1367,7 @@ $("#btn-download-all").addEventListener("click", async () => {
   const songs = state.results, source = state.source, folder = $("#save-folder").value;
   let linked = false;
   for (const r of songs) linked = (await startDownload({ url: r.url, label: r.title, folder, source }, true)) || linked;
-  toast(`Queued ${songs.length} downloads${linked ? " · folder linked to YouTube" : ""}`);
+  toast(`Queued ${songs.length} downloads${linked ? " · folder linked" : ""}`);
 });
 
 async function startDownload(body, quiet = false) {
@@ -1371,7 +1375,7 @@ async function startDownload(body, quiet = false) {
   let linked = false;
   await guard(async () => {
     ({ linked } = await api("/api/downloads", { json: { source: state.source, ...body } }));
-    if (!quiet) toast(`Queued: ${body.title || body.label}${linked ? " · folder linked to YouTube" : ""}`);
+    if (!quiet) toast(`Queued: ${body.title || body.label}${linked ? " · folder linked" : ""}`);
     pollJobs();
   });
   return linked;
@@ -1443,7 +1447,7 @@ $("#btn-check-links").addEventListener("click", async () => {
   checkingLinks(true);
   await guard(async () => {
     const { links } = await api("/api/links");
-    if (!links.length) { toast("No folder is linked yet. Open a folder in the Library and choose Link YouTube."); return; }
+    if (!links.length) { toast("No folder is linked yet. Open a folder in the Library and choose Link playlist."); return; }
     const groups = [];
     let failed = 0;
     for (const [i, l] of links.entries()) {

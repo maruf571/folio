@@ -1,10 +1,11 @@
-"""YouTube / YouTube Music search and audio-only download to MP3 (LAME V0)."""
+"""YouTube and SoundCloud search, and audio-only download to MP3 (LAME V0).
+
+Songs from Spotify links are found on YouTube Music, see spotify.py."""
 
 import logging
 import queue
 import re
 import shutil
-import ssl
 import threading
 import time
 import uuid
@@ -19,9 +20,11 @@ import yt_dlp
 from yt_dlp.utils import DownloadCancelled
 from mutagen.id3 import APIC, COMM, ID3, TALB, TDRC, TIT2, TPE1, TPE2, TRCK, ID3NoHeaderError
 
+from . import spotify
 from .artwork import square_jpeg
 from .config import settings
 from .scanner import scanner
+from .sources import is_soundcloud, is_spotify, parse_spotify_url, ssl_context
 
 log = logging.getLogger("folio.downloader")
 
@@ -65,6 +68,8 @@ def dedupe_artists(names: list[str]) -> list[str]:
 def guess_artist_title(info: dict) -> tuple[str | None, str]:
     """Best guess at (artist, title) from yt-dlp metadata."""
     title = info.get("track") or ""
+    if info.get("extractor_key") == "Soundcloud":
+        title = ""  # only a copy of the full title there, often "Artist - Title"
     artists = info.get("artists") or ([info["artist"]] if info.get("artist") else [])
     artist = ", ".join(dedupe_artists(artists)) or None
     if title:
@@ -113,12 +118,12 @@ def parse_youtube_url(url: str) -> tuple[str | None, str | None]:
 
 
 def _result(vid: str, title: str, channel: str | None, duration=None, thumbnail=None,
-            artist: str | None = None, track: str | None = None) -> dict:
+            artist: str | None = None, track: str | None = None, url: str | None = None) -> dict:
     g_artist, g_title = guess_artist_title({"title": title, "channel": channel, "track": track,
                                             "artist": artist})
     return {
         "id": vid,
-        "url": f"https://www.youtube.com/watch?v={vid}",
+        "url": url or f"https://www.youtube.com/watch?v={vid}",
         "title": title,
         "guess_title": g_title,
         "guess_artist": g_artist,
@@ -126,15 +131,6 @@ def _result(vid: str, title: str, channel: str | None, duration=None, thumbnail=
         "duration": duration,
         "thumbnail": thumbnail or f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
     }
-
-
-def _ssl_context() -> ssl.SSLContext:
-    try:
-        import certifi  # installed with yt-dlp[default]; some Python builds have no root certs
-
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:
-        return ssl.create_default_context()
 
 
 def lookup_video(vid: str) -> dict:
@@ -146,7 +142,7 @@ def lookup_video(vid: str) -> dict:
     url = f"https://www.youtube.com/watch?v={vid}"
     try:
         api = "https://www.youtube.com/oembed?format=json&url=" + quote_plus(url)
-        with urllib.request.urlopen(api, timeout=15, context=_ssl_context()) as r:
+        with urllib.request.urlopen(api, timeout=15, context=ssl_context()) as r:
             data = json.load(r)
         return _result(vid, data.get("title") or url, data.get("author_name"),
                        thumbnail=data.get("thumbnail_url"))
@@ -155,9 +151,58 @@ def lookup_video(vid: str) -> dict:
         return _result(vid, url, None)
 
 
+def _soundcloud(target: str, limit: int) -> list[dict]:
+    """Songs of a SoundCloud search, song, playlist or person."""
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": "in_playlist", "playlistend": limit}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(target, download=False)
+        entries = [e for e in (info["entries"] if info.get("entries") is not None else [info])
+                   if e and e.get("id") and (e.get("ie_key") or e.get("extractor_key")) == "Soundcloud"]
+        # playlists give little more than ids: look the songs up, 50 at a time
+        bare = [str(e["id"]) for e in entries if not e.get("title") or not e.get("duration")]
+        full = {}
+        try:
+            ie = ydl.get_info_extractor("Soundcloud")
+            for i in range(0, len(bare), 50):
+                ie.initialize()
+                for t in ie._call_api(ie._API_V2_BASE + "tracks", None, "Reading song names",
+                                      query={"ids": ",".join(bare[i:i + 50])}, headers=ie._HEADERS):
+                    full[str(t["id"])] = t
+        except Exception as e:  # not a public part of yt-dlp, so it may change: names from the links will do
+            log.warning("SoundCloud song names not read: %s", e)
+    out = []
+    for e in entries:
+        t = full.get(str(e["id"]), {})
+        url = t.get("permalink_url") or e.get("webpage_url") or e["url"]
+        title = t.get("title") or e.get("title") or url.split("?")[0].rstrip("/").split("/")[-1].replace("-", " ").capitalize()
+        thumbs = e.get("thumbnails") or []
+        r = _result(str(e["id"]), title, (t.get("user") or {}).get("username") or e.get("uploader"),
+                    duration=t["duration"] / 1000 if t.get("duration") else e.get("duration"),
+                    thumbnail=t.get("artwork_url") or (thumbs[min(4, len(thumbs) - 1)].get("url") if thumbs else None),
+                    url=url)
+        if "ytimg" in r["thumbnail"]:
+            r["thumbnail"] = ""
+        out.append(r)
+    return out
+
+
+def _spotify(url: str) -> list[dict]:
+    return [{"id": s["id"], "url": f"https://open.spotify.com/track/{s['id']}", "title": s["title"],
+             "guess_title": s["title"], "guess_artist": ", ".join(s["artists"]) or None,
+             "channel": ", ".join(s["artists"]) or None, "duration": s["duration"], "thumbnail": ""}
+            for s in spotify.songs(url)]
+
+
 def search(query: str, source: str = "music", limit: int = 20, url_limit: int = 200) -> list[dict]:
-    """Search YouTube Music songs (source='music'), YouTube videos ('video'), or expand a link."""
+    """Search YouTube Music songs (source='music'), YouTube videos ('video') or SoundCloud
+    ('soundcloud'), or list the songs behind a link."""
     query = query.strip()
+    if is_url(query) and is_spotify(query):
+        return _spotify(query)
+    if is_url(query) and is_soundcloud(query):
+        return _soundcloud(query, url_limit)
+    if source == "soundcloud" and not is_url(query):
+        return _soundcloud(f"scsearch{limit}:{query}", limit)
     first_vid = None
     if is_url(query):
         vid, playlist = parse_youtube_url(query)
@@ -231,12 +276,12 @@ class Downloader:
             threading.Thread(target=self._worker, name=f"download-{i}", daemon=True).start()
 
     def enqueue(self, url: str, folder: str, title=None, artist=None, album=None, label=None,
-                force: bool = False, link_id: int | None = None) -> Job:
-        vid = parse_youtube_url(url)[0]
+                force: bool = False, link_id: int | None = None, video_id: str | None = None) -> Job:
+        vid = video_id or parse_youtube_url(url)[0] or parse_spotify_url(url)[1]
         with self.lock:
-            # the same video already waiting for, or going into, this folder: don't add it twice
+            # the same song already waiting for, or going into, this folder: don't add it twice
             for j in self.jobs.values():
-                if (vid and j.video_id == vid and j.folder == folder
+                if ((vid and j.video_id == vid or j.url == url) and j.folder == folder
                         and j.status in ("queued", "downloading", "converting")):
                     return j
         job = Job(url=url, folder=folder, title=title or None, artist=artist or None,
@@ -341,16 +386,26 @@ class Downloader:
                 "preferredquality": settings.mp3_quality,  # "0" = LAME V0, the best VBR setting
             }],
         }
-        claim = None
+        claim = song = None
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
+                def extract(url: str) -> dict:
+                    if job.stop:
+                        raise DownloadCancelled("stopped")
+                    info = ydl.extract_info(url, download=False)
+                    if job.stop:
+                        raise DownloadCancelled("stopped")
+                    return info
+
                 # metadata first (a few seconds), so a song the folder already has is skipped
                 # before its audio is downloaded
-                info = ydl.extract_info(job.url, download=False)
-                if job.stop:
-                    raise DownloadCancelled("stopped")
-                job.video_id = info.get("id") or job.video_id
-                g_artist, g_title = guess_artist_title(info)
+                if is_spotify(job.url):
+                    song = spotify.track(job.url)
+                    g_artist, g_title = ", ".join(song["artists"]) or None, song["title"]
+                else:
+                    info = extract(job.url)
+                    job.video_id = info.get("id") or job.video_id
+                    g_artist, g_title = guess_artist_title(info)
                 title = job.title or g_title
                 artist = job.artist or g_artist
                 job.label = f"{artist} - {title}" if artist else title
@@ -358,6 +413,10 @@ class Downloader:
                     claim = self._claim(job, title)
                     if claim is None:
                         return
+                if song:
+                    info = spotify.find(song, search, extract)
+                if is_soundcloud(job.url) and "preview" in (info.get("format_id") or ""):
+                    raise RuntimeError("SoundCloud only gives a 30-second preview of this song (it needs SoundCloud Go+)")
                 ydl.process_ie_result(info, download=True)
         finally:
             if claim is not None:
@@ -369,7 +428,7 @@ class Downloader:
             raise RuntimeError("conversion to MP3 failed")
 
         album = job.album or info.get("album")
-        year = info.get("release_year") or (info.get("upload_date") or "")[:4] or None
+        year = (song or {}).get("year") or info.get("release_year") or (info.get("upload_date") or "")[:4] or None
         self._tag(mp3, tmp, title=title, artist=artist, album=album, year=year,
                   track=info.get("track_number"), source=info.get("webpage_url") or job.url)
 

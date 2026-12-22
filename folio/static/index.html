@@ -39,7 +39,7 @@
             <button id="btn-pl-new" class="primary" hidden>New playlist</button>
             <button id="btn-pl-rename" hidden>Rename</button>
             <button id="btn-pl-delete" class="danger" hidden>Delete playlist</button>
-            <button id="btn-link" title="Link this folder to a YouTube playlist, album or channel"><svg class="i"><use href="#i-link"/></svg><span class="wide-only">Link YouTube</span></button>
+            <button id="btn-link" title="Link this folder to a playlist, album or channel on YouTube, SoundCloud or Spotify"><svg class="i"><use href="#i-link"/></svg><span class="wide-only">Link playlist</span></button>
             <button id="btn-mkdir" title="New folder here"><svg class="i"><use href="#i-folder-add"/></svg><span class="wide-only">New folder</span></button>
             <label class="button" for="upload-input" title="Upload files here"><svg class="i"><use href="#i-upload"/></svg><span class="wide-only">Upload</span></label>
             <input type="file" id="upload-input" multiple accept="audio/*,image/*" hidden>
@@ -100,14 +100,16 @@
         <select id="search-source" aria-label="Search in">
           <option value="music">YouTube Music (songs)</option>
           <option value="video">YouTube (videos)</option>
+          <option value="soundcloud">SoundCloud</option>
         </select>
-        <input id="search-q" type="search" placeholder="Search songs, or paste a YouTube / playlist link" autocomplete="off">
+        <input id="search-q" type="search" placeholder="Search songs, or paste a YouTube, SoundCloud or Spotify link" autocomplete="off">
         <button class="primary" type="submit">Search</button>
       </form>
       <div class="save-to">
         <label for="save-folder">Save to</label>
         <select id="save-folder" hidden></select>
         <span class="hint">MP3, best quality (VBR V0) · audio only</span>
+        <span class="hint" id="spotify-note" hidden></span>
         <button id="btn-download-all" class="ghost" hidden>Download all results</button>
       </div>
       <div class="dl-grid">
@@ -115,7 +117,7 @@
         <aside class="queue">
           <div class="queue-head">
             <h3>Downloads</h3>
-            <button class="ghost small" id="btn-check-links" title="Look for new songs in every folder linked to YouTube. You choose what to download.">Check linked folders</button>
+            <button class="ghost small" id="btn-check-links" title="Look for new songs in every linked folder. You choose what to download.">Check linked folders</button>
             <button class="ghost small danger" id="btn-stop-jobs" hidden>Stop downloads</button>
             <button class="ghost small" id="btn-clear-jobs">Clear finished</button>
           </div>
@@ -240,7 +242,7 @@
       <h3>Download as</h3>
       <div class="grid2">
         <label class="span2">Title<input name="title"></label>
-        <label>Artist<input name="artist" placeholder="Taken from YouTube if empty"></label>
+        <label>Artist<input name="artist" placeholder="Found automatically if empty"></label>
         <label>Album<input name="album"></label>
         <label class="span2">Folder<select name="folder" id="dlg-dl-folder" hidden></select></label>
       </div>
@@ -250,8 +252,8 @@
 
   <dialog id="dlg-link">
     <form method="dialog">
-      <h3>Link to YouTube</h3>
-      <p class="muted small">Paste a YouTube or YouTube Music playlist, album or channel link.
+      <h3>Link to a playlist</h3>
+      <p class="muted small">Paste a playlist, album or channel link from YouTube, SoundCloud or Spotify.
         <strong>Check for new songs</strong> then lists the songs this folder doesn't have yet
         (compared by name), and you choose which to download. Folio never checks by itself.
         Songs you delete here aren't offered again.</p>

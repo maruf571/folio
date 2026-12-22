@@ -417,9 +417,9 @@ def test_linked_folder_check_lists_new_songs_and_downloads_the_chosen_ones(clien
     assert [s["id"] for s in songs] == ["g" * 11] and not queued  # a check downloads nothing
     r = client.post("/api/links/download", json={"folder": "Linked", "songs": songs}, auth=auth())
     assert r.json() == {"queued": 1}
-    assert queued == [("https://www.youtube.com/watch?v=" + "g" * 11, "Linked", links.get("Linked")["id"])]
-    bad = {"folder": "Linked", "songs": [{"id": "../x", "title": "x"}]}
-    assert client.post("/api/links/download", json=bad, auth=auth()).status_code == 422
+    assert queued == [("https://youtu.be/" + "g" * 11, "Linked", links.get("Linked")["id"])]
+    bad = {"folder": "Linked", "songs": [{"id": "x", "title": "x", "url": "http://10.0.0.1/x"}]}
+    assert client.post("/api/links/download", json=bad, auth=auth()).status_code == 400
 
     # the link follows the folder when it's renamed, and shows in the folder listing
     client.post("/api/rename", json={"path": "Linked", "name": "Linked2"}, auth=auth())
@@ -458,6 +458,49 @@ def test_downloading_from_a_pasted_list_links_the_folder(client, monkeypatch):
     assert links.get("Pasted/Single") is None
     assert links.list_url("https://www.youtube.com/@Someone/videos")
     links.remove("Pasted/New")
+
+
+def test_soundcloud_and_spotify_links():
+    from folio import links
+    from folio.sources import is_supported, parse_spotify_url
+
+    sid = "4aawyAB9vmqN3uQ7FjRGTy"
+    assert parse_spotify_url(f"https://open.spotify.com/intl-de/album/{sid}?si=x") == ("album", sid)
+    assert links.list_url(f"https://open.spotify.com/intl-de/playlist/{sid}?si=x") == f"https://open.spotify.com/playlist/{sid}"
+    assert links.list_url(f"https://open.spotify.com/track/{sid}") is None
+    assert links.list_url("https://m.soundcloud.com/band/sets/first-ep?si=x") == "https://soundcloud.com/band/sets/first-ep"
+    assert links.list_url("https://soundcloud.com/band") == "https://soundcloud.com/band/tracks"
+    assert links.list_url("https://soundcloud.com/band/song?in=band/sets/first-ep") is None
+    assert links.list_url("https://soundcloud.com/discover") is None
+    assert not is_supported("https://soundcloud.com.evil.example/x") and not is_supported("file:///etc/passwd")
+
+
+def test_spotify_song_is_only_matched_with_the_same_song():
+    from folio import spotify
+
+    song = {"id": "x", "title": "The Chain - 2004 Remaster", "artists": ["Fleetwood Mac"], "duration": 270.0}
+    m = lambda title, dur, **kw: spotify.matches(song, {"title": title, "duration": dur, **kw})
+    assert m("The Chain", 271, artists=["Fleetwood Mac"])
+    assert m("Fleetwood Mac - The Chain (Official Video)", 277)
+    assert not m("The Chain", 277, channel="Someone")  # unknown artist: the length must be nearly equal
+    assert m("The Chain", 271, channel="Someone")
+    assert not m("Fleetwood Mac - The Chain (Live)", 271)
+    assert not m("Fleetwood Mac - The Chain", 340)
+    assert not m("Fleetwood Mac - Dreams", 270)
+    assert not m("Fleetwood Mac - The Chain", None)
+
+    pages = {"a": {"title": "The Chain (Live)", "duration": 270}, "b": {"title": "The Chain", "duration": 500, "artists": ["Fleetwood Mac"]},
+             "c": {"title": "Fleetwood Mac - The Chain", "duration": 272}}
+    read = []
+    def search(q, source, limit):
+        assert q == "Fleetwood Mac The Chain"
+        return [{"url": u, **pages[u]} for u in ("ab" if source == "music" else "bc")]
+    def extract(u):
+        read.append(u)
+        return pages[u]
+    assert spotify.find(song, search, extract) is pages["c"] and read == ["b", "c"]
+    with pytest.raises(ValueError, match="No matching song"):
+        spotify.find(song, lambda *a: [], extract)
 
 
 def test_stop_downloads(client, monkeypatch):

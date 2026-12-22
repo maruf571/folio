@@ -7,11 +7,15 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
 
 - **Your folders, everywhere.** The web UI and Subsonic apps (folder view) show the folders on
   disk, not a tree rebuilt from tags.
-- **Download** from YouTube and YouTube Music as MP3 only, no video. Files are LAME V0 (≈ 245 kbps
+- **Download** from YouTube, YouTube Music and SoundCloud as MP3 only, no video. Files are LAME V0 (≈ 245 kbps
   VBR), with title, artist, album, year and square cover art embedded. Search, or paste a song,
   album or playlist link. Pick the destination folder with a type-to-search picker; a new folder
   is created when you type one.
-- **Linked folders.** Link a folder to a YouTube playlist, album or channel. Downloading from a pasted
+- **Spotify links.** Paste a public song, album, playlist or artist link. Spotify's own audio is
+  copy-protected, so Folio reads the song names and downloads the matching songs from YouTube Music.
+  A song without a sure match fails instead of saving the wrong one. Spotify shows only the first
+  100 songs of a list.
+- **Linked folders.** Link a folder to a playlist, album or channel. Downloading from a pasted
   link does this for you, unless the folder already has a link. **Check for new songs**
   then lists what the folder doesn't have yet, with lengths, and you choose what to download.
   Folio never checks by itself. Songs you delete there aren't offered again.
@@ -140,7 +144,9 @@ outside the app count as new on the next scan.
 | `folio/scanner.py` | Lists the music folder into SQLite, then reads tags in the background |
 | `folio/subsonic.py` | Subsonic API at `/rest/*` (ids: `d` folder, `t` track, `al` album, `ar` artist) |
 | `folio/downloader.py` | yt-dlp search, download queue, MP3 conversion and tagging |
-| `folio/links.py` | Folders linked to YouTube, and checking them for new songs |
+| `folio/sources.py` | Recognising YouTube, SoundCloud and Spotify links |
+| `folio/spotify.py` | Reading song lists from Spotify and finding the songs on YouTube Music |
+| `folio/links.py` | Folders linked to a playlist, and checking them for new songs |
 | `folio/names.py` | Loose title matching for the duplicate check |
 | `folio/webapi.py` | JSON API for the web UI |
 | `folio/static/` | Web UI (plain HTML, CSS and JavaScript, no build step) |
@@ -148,7 +154,7 @@ outside the app count as new on the next scan.
 ## Please download responsibly
 
 Folio uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) to download audio. Downloading from YouTube
-may be against YouTube's Terms of Service, and songs are usually protected by copyright. Only
+or SoundCloud may be against their Terms of Service, and songs are usually protected by copyright. Only
 download what you have the right to, such as your own uploads, Creative Commons or public-domain
 music, or where the law where you live allows a private copy. You are responsible for how you use
 Folio.

@@ -317,6 +317,7 @@ input[type=range]::-moz-range-thumb {
 .result { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .result:last-child { border-bottom: none; }
 .result img { width: 96px; height: 54px; object-fit: cover; border-radius: 4px; background: var(--hover); flex: none; }
+.result .no-img { width: 96px; height: 54px; display: grid; place-items: center; border-radius: 4px; background: var(--hover); color: var(--muted); flex: none; }
 .result .meta { flex: 1; min-width: 0; }
 .result .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .result .sub { color: var(--muted); font-size: 12px; }
