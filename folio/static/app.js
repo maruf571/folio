@@ -40,12 +40,19 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
-function toast(msg, isError = false) {
+function toast(msg, isError = false, action = null) {  // action: { label, run }, e.g. Undo
   const el = document.createElement("div");
   el.className = "toast" + (isError ? " error" : "");
   el.textContent = msg;
+  if (action) {
+    const b = document.createElement("button");
+    b.textContent = action.label;
+    b.addEventListener("click", () => { el.remove(); guard(action.run); });
+    el.append(b);
+  }
   $("#toasts").append(el);
-  setTimeout(() => el.remove(), isError ? 6000 : 3000);
+  while ($$("#toasts .toast").length > 3) $("#toasts .toast").remove();
+  setTimeout(() => el.remove(), action ? 8000 : isError ? 6000 : 3000);
 }
 
 async function guard(fn) {
@@ -114,6 +121,94 @@ async function confirmBox(title, text, okLabel = "OK") {
   return openDialog($("#dlg-confirm"));
 }
 
+// ------------------------------------------------------------------ menu
+
+// A small menu of actions: beside the button or pointer, or from the bottom edge on a phone.
+let menuFrom = null;
+
+function openMenu(items, { button = null, x = 0, y = 0, title = "" } = {}) {
+  const menu = $("#menu");
+  menuFrom = button;
+  menu.innerHTML = title ? `<div class="menu-title">${esc(title)}</div>` : "";
+  for (const it of items.filter(Boolean)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.className = `ghost${it.danger ? " danger" : ""}`;
+    b.innerHTML = `${icon(it.icon)}<span>${esc(it.label)}</span>`;
+    b.addEventListener("click", () => { closeMenu(); it.run(); });
+    menu.append(b);
+  }
+  menu.hidden = $("#menu-back").hidden = false;
+  if (matchMedia("(max-width: 860px)").matches) {
+    menu.style.left = menu.style.top = "";
+  } else {
+    if (button) { const r = button.getBoundingClientRect(); x = r.right - menu.offsetWidth; y = r.bottom + 4; }
+    if (y + menu.offsetHeight > innerHeight - 8) y = Math.max(8, (button ? button.getBoundingClientRect().top - 4 : y) - menu.offsetHeight);
+    menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${y}px`;
+  }
+  $("button", menu).focus({ preventScroll: true });
+}
+
+function closeMenu() {
+  if ($("#menu").hidden) return;
+  $("#menu").hidden = $("#menu-back").hidden = true;
+  menuFrom?.focus({ preventScroll: true });
+  menuFrom = null;
+}
+$("#menu-back").addEventListener("click", closeMenu);
+$("#menu-back").addEventListener("contextmenu", (e) => { e.preventDefault(); closeMenu(); });
+addEventListener("resize", closeMenu);
+$("#menu").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); closeMenu(); return; }
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const all = $$("#menu button"), i = all.indexOf(document.activeElement);
+  all[(i + step + all.length) % all.length].focus();
+});
+
+// ------------------------------------------------------------------ address & Back button
+
+// Every place has an address (#/folder, #favorites, #find/words), so the browser's Back button
+// and the phone's back gesture work. `restoring` is set while going to an address from history.
+let restoring = false;
+const scrolls = new Map();  // address -> how far its list was scrolled
+const folderUrl = (path) => `#/${path.split("/").map(enc).join("/")}`;
+
+function setUrl(url, replace = false) {
+  if (restoring || replace || location.hash === url) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
+}
+
+function readUrl() {
+  const raw = location.hash.slice(1);
+  try { return decodeURIComponent(raw); } catch { return raw; }  // a "%" typed by hand
+}
+
+async function goToUrl() {
+  const h = readUrl(), top = scrolls.get(location.hash) || 0;
+  restoring = true;
+  try {
+    if (h.startsWith("find/")) {
+      showView("library", false);
+      state.list = "";
+      state.find = $("#lib-find").value = h.slice(5);
+      await runFind();
+    } else if (isList(h) || h === "download" || h === "trash") {
+      await showView(h);
+    } else {
+      state.find = $("#lib-find").value = "";
+      state.path = h.startsWith("/") ? h.slice(1) : "";
+      await showView("library");
+    }
+    $("#lib-body").scrollTop = top;
+  } finally { restoring = false; }
+}
+addEventListener("popstate", () => { closeMenu(); $$("dialog[open]").forEach((d) => d.close("cancel")); goToUrl(); });
+$("#lib-body").addEventListener("scroll", (e) => scrolls.set(location.hash, e.target.scrollTop));
+
 // ------------------------------------------------------------------ tabs & status
 
 function markTab(name) {
@@ -123,7 +218,7 @@ function markTab(name) {
 const isList = (name) => /^(favorites|recent|most-played|playlists|playlist\/\d+)$/.test(name);
 const playlistId = () => (state.list.startsWith("playlist/") ? Number(state.list.slice(9)) : null);
 
-function showView(name) {
+function showView(name, load = true) {
   const view = isList(name) ? "library" : name;  // these lists use the Library page
   document.body.dataset.view = view;
   markTab(name.startsWith("playlist/") ? "playlists" : name === "recent" || name === "most-played" ? "library" : name);
@@ -132,8 +227,8 @@ function showView(name) {
   if (state.list) { clearTimeout(findTimer); state.find = $("#lib-find").value = ""; }
   if (name === "download") { loadFolders(); pollJobs(); }
   if (name === "trash") loadTrash();
-  if (view === "library") refreshList();
-  history.replaceState(null, "", name === "library" ? `#/${state.path}` : `#${name}`);
+  if (name !== "library") setUrl(`#${name}`);  // a folder's address is set once it's loaded
+  if (view === "library" && load) return refreshList();
 }
 
 $$(".tab").forEach((t) => t.addEventListener("click", () => {
@@ -179,7 +274,7 @@ async function loadDir(path) {
     state.selected.clear();
     renderCrumbs();
     renderRows();
-    if ($("#view-library").classList.contains("active")) history.replaceState(null, "", `#/${state.path}`);
+    if ($("#view-library").classList.contains("active")) setUrl(folderUrl(state.path));
   });
   clearTimeout(loading);
 }
@@ -194,6 +289,7 @@ async function runFind() {
     state.entries = data.entries;
     state.findMore = data.more;
     state.selected.clear();
+    setUrl(`#find/${enc(q)}`, location.hash.startsWith("#find/"));  // typing on doesn't fill the history
     renderCrumbs();
     renderRows();
   });
@@ -358,7 +454,7 @@ function renderCrumbs() {
   } else if (state.find) {
     $("#lib-title").textContent = `Results for “${state.find}”`;
     const here = state.path ? state.path.split("/").pop() : "Music";
-    nav.innerHTML = `<a href="#/${esc(state.path)}" data-path="${esc(state.path)}">← Back to ${esc(here)}</a>`;
+    nav.innerHTML = `<a href="${esc(folderUrl(state.path))}" data-path="${esc(state.path)}">← Back to ${esc(here)}</a>`;
   } else {
     const parts = state.path ? state.path.split("/") : [];
     $("#lib-title").textContent = parts.length ? parts[parts.length - 1] : "Music";
@@ -368,7 +464,7 @@ function renderCrumbs() {
     if (parts.length) links.push(`<a href="#/" data-path="">Music</a>`);
     for (const part of parts.slice(0, -1)) {
       acc = acc ? `${acc}/${part}` : part;
-      links.push(`<a href="#/${esc(acc)}" data-path="${esc(acc)}">${esc(part)}</a>`);
+      links.push(`<a href="${esc(folderUrl(acc))}" data-path="${esc(acc)}">${esc(part)}</a>`);
     }
     nav.innerHTML = links.join(`<span class="slash">/</span>`);
   }
@@ -499,8 +595,8 @@ function renderRows() {
     favorites: "No favorites yet. Click the heart next to a song to add it.",
     recent: "No songs in the library yet.",
     "most-played": "Nothing here yet. Songs show up once you've listened to at least half of them.",
-    playlists: "No playlists yet. Create one here, or select songs in the Library and choose Add to playlist.",
-  }[state.list] || "This playlist is empty. Select songs or folders in the Library and choose Add to playlist."
+    playlists: "No playlists yet. Create one here, or choose Add to playlist in the ⋯ menu of a song or folder.",
+  }[state.list] || "This playlist is empty. Choose Add to playlist in the ⋯ menu of a song or folder."
     : `No folders or songs match “${state.find}”.`;
   const info = pageInfo();
   renderPager(info);
@@ -514,7 +610,7 @@ function renderRows() {
     let lead, main, sub = "";
     if (e.type === "dir") {
       lead = `<span class="thumb folder">${icon("folder")}</span>`;  // folders: icon and name only
-      main = `<a href="#/${esc(e.path)}" class="open title">${esc(e.name)}</a>`;
+      main = `<a href="${esc(folderUrl(e.path))}" class="open title">${esc(e.name)}</a>`;
     } else if (e.type === "playlist") {
       lead = `<span class="thumb folder">${icon("list")}</span>`;
       main = `<a href="#${esc(e.path)}" class="open title">${esc(e.name)}</a>`;
@@ -534,35 +630,41 @@ function renderRows() {
       sub = fmtSize(e.size);
     }
     const where = (state.find || state.list) && e.dir !== undefined
-      ? `<a class="where" href="#/${esc(e.dir)}" data-path="${esc(e.dir)}">in ${esc(e.dir || "Music")}</a>` : "";
+      ? `<a class="where" href="${esc(folderUrl(e.dir))}" data-path="${esc(e.dir)}">in ${esc(e.dir || "Music")}</a>` : "";
     tr.innerHTML = `
-      <td class="c-check">${e.type === "playlist" ? "" : `<input type="checkbox" aria-label="Select ${esc(e.name)}">`}</td>
       <td class="c-lead">${lead}</td>
-      <td class="c-name">${main}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}${where}</td>
-      <td class="c-fav">${t?.id ? `<button class="ghost heart">${icon("heart")}</button>` : ""}</td>
-      <td class="c-num">${e.type === "dir" ? "" : fmtDuration(t?.duration)}</td>`;
+      <td class="c-name"${e.audio ? "" : ` colspan="3"`}>${main}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}${where}</td>
+      ${e.audio ? `<td class="c-fav">${t?.id ? `<button class="ghost heart">${icon("heart")}</button>` : ""}</td>
+      <td class="c-num">${fmtDuration(t?.duration)}</td>` : ""}
+      <td class="c-more"><button class="ghost more" aria-label="Actions for ${esc(t?.title || e.name)}" title="More actions">${icon("more")}</button></td>`;
+    const more = $(".more", tr);
+    more.addEventListener("click", (ev) => { ev.stopPropagation(); rowMenu(e, { button: more }); });
+    tr.addEventListener("contextmenu", (ev) => { ev.preventDefault(); rowMenu(e, { x: ev.clientX, y: ev.clientY }); });
     if (e.type === "playlist") {
       tr.addEventListener("click", (ev) => { ev.preventDefault(); showView(e.path); });
       tbody.append(tr);
       continue;
     }
     if (e.type !== "dir") tr.title = `${e.name} · ${fmtSize(e.size)}`;
-    const cb = $("input", tr);
-    cb.addEventListener("change", () => toggleSelect(e.path, cb.checked));
     tr.addEventListener("click", (ev) => {
-      if (ev.target.closest("input, a, button")) return;
-      toggleSelect(e.path, !state.selected.has(e.path));
+      if (ev.target.closest(".where, .heart")) return;
+      ev.preventDefault();
+      if (state.selected.size || ev.metaKey || ev.ctrlKey) toggleSelect(e.path, !state.selected.has(e.path));  // picking several
+      else if (e.type === "dir") loadDir(e.path);
+      else if (e.audio) playList(state.entries, e);  // this song, then the rest
     });
-    $(".open", tr)?.addEventListener("click", (ev) => { ev.preventDefault(); loadDir(e.path); });
     $(".where", tr)?.addEventListener("click", (ev) => { ev.preventDefault(); loadDir(e.dir); });
     const heart = $(".heart", tr);
     if (heart) {
       paintHeart(heart, t);
       heart.addEventListener("click", () => toggleFavorite(t));
     }
-    $(".play", tr)?.addEventListener("click", () => playList(state.entries, e));  // this song, then the rest
     tr.addEventListener("dragstart", (ev) => {
-      if (!state.selected.has(e.path)) { clearSelection(); toggleSelect(e.path, true); }
+      if (!state.selected.has(e.path)) {  // only for the drag: not left selected afterwards
+        clearSelection();
+        toggleSelect(e.path, true);
+        tr.addEventListener("dragend", unselect, { once: true });
+      }
       ev.dataTransfer.setData("application/x-folio-paths", JSON.stringify([...state.selected]));
       ev.dataTransfer.effectAllowed = "move";
     });
@@ -574,6 +676,73 @@ function renderRows() {
   updateActions();
   markPlayingRow();
 }
+
+// What can be done with one row: its ⋯ button, or a right click / long press.
+function rowMenu(e, at) {
+  const inList = !!playlistId();
+  if (e.type === "playlist") {
+    const id = Number(e.path.split("/")[1]);
+    return openMenu([
+      { label: "Open", icon: "list", run: () => showView(e.path) },
+      { label: "Rename", icon: "edit", run: () => renamePlaylist(id, e.name) },
+      { label: "Delete playlist", icon: "trash", danger: true, run: () => deletePlaylist(id, e.name) },
+    ], { ...at, title: e.name });
+  }
+  if (state.selected.size > 1 && state.selected.has(e.path)) return selectionMenu(at);
+  const dir = e.type === "dir";
+  openMenu([
+    dir && { label: "Play folder", icon: "play", run: () => playFolder(e.path) },
+    dir && { label: "Add folder to queue", icon: "queue-add", run: () => playFolder(e.path, true) },
+    e.audio && { label: "Play", icon: "play", run: () => playList(state.entries, e) },
+    e.audio && { label: "Play next", icon: "next", run: () => playNext(e) },
+    e.audio && { label: "Add to queue", icon: "queue-add", run: () => enqueue([e]) },
+    e.dir !== undefined && { label: "Show in folder", icon: "folder", run: async () => { await loadDir(e.dir); showEntry(e.path); } },
+    ...editItems([e]),
+    !state.selected.has(e.path) && { label: "Select several", icon: "check", run: () => toggleSelect(e.path, true) },
+    { label: "Cancel", icon: "x", run: unselect },
+  ], { ...at, title: e.track?.title || e.name });
+}
+
+// The same for all the selected rows.
+function selectionMenu(at) {
+  const sel = selectedEntries(), songs = sel.filter(isAudio);
+  openMenu([
+    songs.length && { label: `Play ${plural(songs.length, "song")}`, icon: "play", run: () => playList(songs) },
+    songs.length && { label: "Add to queue", icon: "queue-add", run: () => enqueue(songs) },
+    ...editItems(sel),
+    { label: "Select all", icon: "check", run: selectAll },
+    { label: "Cancel", icon: "x", run: unselect },
+  ], { ...at, title: `${sel.length} selected` });
+}
+
+// Folders are only deleted one at a time, so a slip can't take a big part of the library.
+const canDelete = (sel) => sel.length === 1 || !sel.some((e) => e.type === "dir");
+
+// Inside a playlist, Delete would trash the file itself, so there is only Remove from playlist.
+function editItems(sel) {
+  const inList = !!playlistId(), one = sel.length === 1 && sel[0];
+  return [
+    inList && { label: "Move up", icon: "up", run: () => moveRows(sel, -1) },
+    inList && { label: "Move down", icon: "down", run: () => moveRows(sel, 1) },
+    sel.some((e) => e.audio || e.type === "dir") && { label: "Add to playlist", icon: "list", run: () => addToPlaylist(sel) },
+    one && !inList && { label: "Rename", icon: "edit", run: () => renameEntry(one) },
+    !inList && { label: "Move", icon: "folder", run: () => moveEntries(sel) },
+    one && one.audio && { label: "Edit tags", icon: "note", run: () => editTags(one) },
+    inList && { label: "Remove from playlist", icon: "trash", danger: true, run: () => removeFromPlaylist(sel) },
+    !inList && canDelete(sel) && { label: "Delete", icon: "trash", danger: true, run: () => deleteEntries(sel) },
+  ];
+}
+
+$("#btn-more").addEventListener("click", (ev) => {
+  const folder = !state.find && !state.list;
+  openMenu([
+    folder && { label: "New folder", icon: "folder-add", run: () => $("#btn-mkdir").click() },
+    folder && { label: "Upload files", icon: "upload", run: () => $("#upload-input").click() },
+    folder && !state.link && { label: "Link to a playlist", icon: "link", run: editLink },
+    state.entries.length && state.list !== "playlists" && { label: "Select all", icon: "check", run: selectAll },
+    { label: "Rescan the music folder", icon: "clock", run: () => $("#btn-scan").click() },
+  ], { button: ev.currentTarget });
+});
 
 // ------------------------------------------------------------------ playlists
 
@@ -588,27 +757,30 @@ $("#btn-pl-new").addEventListener("click", async () => {
   });
 });
 
-$("#btn-pl-rename").addEventListener("click", async () => {
-  const id = playlistId(), name = await askName("Rename playlist", state.listName);
-  if (!name || name === state.listName) return;
+$("#btn-pl-rename").addEventListener("click", () => renamePlaylist(playlistId(), state.listName));
+
+async function renamePlaylist(id, old) {
+  const name = await askName("Rename playlist", old);
+  if (!name || name === old) return;
   await guard(async () => {
     await api(`/api/playlists/${id}/rename`, { json: { name } });
     await refreshList();
   });
-});
+}
 
-$("#btn-pl-delete").addEventListener("click", async () => {
-  const id = playlistId();
-  if (!(await confirmBox("Delete this playlist?", `“${state.listName}” will be deleted here and in your phone apps. The songs stay in your library.`, "Delete playlist"))) return;
+$("#btn-pl-delete").addEventListener("click", () => deletePlaylist(playlistId(), state.listName));
+
+async function deletePlaylist(id, name) {
+  if (!(await confirmBox("Delete this playlist?", `“${name}” will be deleted here and in your phone apps. The songs stay in your library.`, "Delete playlist"))) return;
   await guard(async () => {
     await api(`/api/playlists/${id}/delete`, { method: "POST" });
     toast("Playlist deleted");
     showView("playlists");
   });
-});
+}
 
-$("#btn-pl-add").addEventListener("click", async () => {
-  const paths = selectedEntries().map((e) => e.path);
+async function addToPlaylist(entries_) {
+  const paths = entries_.map((e) => e.path);
   const list = $("#dlg-pl-list"), name = $("#dlg-pl-name"), okBtn = $("#dlg-pl-ok");
   await guard(async () => {
     const { entries } = await api("/api/playlists");
@@ -635,14 +807,18 @@ $("#btn-pl-add").addEventListener("click", async () => {
     updateActions();
     if (playlistId() === r.id) loadList();
   });
-});
+}
 
-$("#btn-pl-remove").addEventListener("click", () => guard(async () => {
-  const sel = selectedEntries();
-  await api(`/api/playlists/${playlistId()}/remove`, { json: { ids: sel.map((e) => e.track.id) } });
-  toast(`Removed ${plural(sel.length, "song")} from the playlist`);
+const removeFromPlaylist = (sel) => guard(async () => {
+  const id = playlistId(), before = state.entries.map((e) => e.track.id);
+  await api(`/api/playlists/${id}/remove`, { json: { ids: sel.map((e) => e.track.id) } });
   await refreshList();
-}));
+  toast(`Removed ${plural(sel.length, "song")} from the playlist`, false, { label: "Undo", run: async () => {
+    await api(`/api/playlists/${id}/add`, { json: { paths: sel.map((e) => e.path) } });
+    await api(`/api/playlists/${id}/order`, { json: { ids: before } });
+    if (playlistId() === id) await loadList();
+  } });
+});
 
 // Show the new order at once, then save it.
 async function reorder(entries) {
@@ -659,8 +835,8 @@ async function reorder(entries) {
   }
 }
 
-function moveSelected(step) {
-  const list = [...state.entries], picked = (e) => state.selected.has(e.path);
+function moveRows(sel, step) {
+  const list = [...state.entries], picked = (e) => sel.includes(e);
   const order = list.map((_, i) => i);
   if (step > 0) order.reverse();
   for (const i of order) {  // each picked song swaps with its neighbour, unless that is picked too
@@ -669,8 +845,6 @@ function moveSelected(step) {
   }
   reorder(list);
 }
-$("#btn-pl-up").addEventListener("click", () => moveSelected(-1));
-$("#btn-pl-down").addEventListener("click", () => moveSelected(1));
 
 // Inside a playlist, dropping rows on another row puts them before or after it.
 function makeOrderTarget(tr, path) {
@@ -733,20 +907,21 @@ $("#player-fav").addEventListener("click", () => {
 function clearSelection() {
   state.selected.clear();
   $$("#file-rows tr").forEach((tr) => tr.classList.remove("selected"));
-  $$("#file-rows input").forEach((cb) => { cb.checked = false; });
 }
+
+function unselect() {
+  clearSelection();
+  updateActions();
+}
+
+const selectAll = () => pageInfo().shown.forEach((e) => toggleSelect(e.path, true));
 
 function toggleSelect(path, on) {
   on ? state.selected.add(path) : state.selected.delete(path);
   const tr = $(`#file-rows tr[data-path="${CSS.escape(path)}"]`);
-  if (tr) { tr.classList.toggle("selected", on); $("input", tr).checked = on; }
+  if (tr) { tr.classList.toggle("selected", on); tr.setAttribute("aria-selected", String(on)); }
   updateActions();
 }
-
-$("#check-all").addEventListener("change", (e) => {
-  const on = e.target.checked;  // read once: toggleSelect() updates this checkbox as it goes
-  pageInfo().shown.forEach((x) => toggleSelect(x.path, on));
-});
 
 function selectedEntries() {
   return state.entries.filter((e) => state.selected.has(e.path));
@@ -754,20 +929,12 @@ function selectedEntries() {
 
 function updateActions() {
   const sel = selectedEntries();
-  $$("#view-library [data-needs]").forEach((b) => {
-    const need = b.dataset.needs;
-    b.disabled = need === "1" ? sel.length !== 1 : need === "1+" ? sel.length < 1 : !(sel.length === 1 && sel[0].audio);
-  });
-  const all = $("#check-all");
-  all.checked = sel.length > 0 && sel.length === pageInfo().shown.length;
-  all.indeterminate = sel.length > 0 && !all.checked;
-  all.disabled = !state.entries.length || state.list === "playlists";
   const selAudio = sel.filter(isAudio).length;
-  const anyAudio = state.entries.some(isAudio);
-  $("#btn-play").disabled = !anyAudio;
+  // "Play all" includes the songs in the folders inside this one
+  const atTop = !state.find && !state.list && state.path === "";
+  const anyAudio = state.entries.some(isAudio) || (!atTop && !state.find && state.entries.some((e) => e.type === "dir"));
   $("#btn-play span").textContent = selAudio ? `Play ${selAudio}` : state.find ? "Play results" : "Play all";
-  $("#btn-enqueue").disabled = !anyAudio;
-  $("#btn-enqueue span").textContent = selAudio ? `Queue ${selAudio}` : "Queue all";
+  $("#btn-enqueue span").textContent = selAudio ? `Queue ${selAudio}` : "Add to queue";
   // New folder and upload go into the current folder, which a results list doesn't have.
   const noFolder = !!state.find || !!state.list;
   $("#btn-mkdir").hidden = $("label[for=upload-input]").hidden = !!state.list;
@@ -775,11 +942,9 @@ function updateActions() {
   // Playlists: what can be done with the list, and with songs in it. Delete would trash the
   // file itself, so inside a playlist there is only Remove from playlist.
   const all_ = state.list === "playlists", one = !!playlistId();
-  $("#btn-play").hidden = $("#btn-enqueue").hidden = all_;
+  $("#btn-play").hidden = $("#btn-enqueue").hidden = all_ || !anyAudio || (atTop && !selAudio);
   $("#btn-pl-new").hidden = !all_;
   $("#btn-pl-rename").hidden = $("#btn-pl-delete").hidden = !one;
-  $("#btn-pl-up").hidden = $("#btn-pl-down").hidden = $("#btn-pl-remove").hidden = !one;
-  $("#btn-delete").hidden = $("#btn-move").hidden = $("#btn-rename").hidden = one;
   $("#btn-mkdir").disabled = noFolder;
   $("#btn-random").hidden = noFolder || state.path !== "";
   $("label[for=upload-input]").classList.toggle("disabled", noFolder);
@@ -825,8 +990,10 @@ $("#btn-mkdir").addEventListener("click", async () => {
   });
 });
 
-$("#btn-rename").addEventListener("click", async () => {
-  const [e] = selectedEntries();
+$("#btn-unselect").addEventListener("click", unselect);
+$("#btn-selection").addEventListener("click", (ev) => selectionMenu({ button: ev.currentTarget }));
+
+async function renameEntry(e) {
   const name = await askName(`Rename "${e.name}"`, e.name);
   if (!name || name === e.name) return;
   await guard(async () => {
@@ -834,22 +1001,24 @@ $("#btn-rename").addEventListener("click", async () => {
     await refreshList();
     showEntry(r.path);
   });
-});
+}
 
-$("#btn-delete").addEventListener("click", async () => {
-  const sel = selectedEntries();
+async function deleteEntries(sel) {
   const what = sel.length === 1 ? `"${sel[0].name}"` : `${sel.length} items`;
   if (!(await confirmBox("Move to trash?", `${what} will be moved to the trash. You can restore it from the Trash tab.`, "Move to trash"))) return;
   await guard(async () => {
-    await api("/api/delete", { json: { paths: sel.map((e) => e.path) } });
-    toast(`Moved ${what} to trash`);
+    const { trashed } = await api("/api/delete", { json: { paths: sel.map((e) => e.path) } });
+    toast(`Moved ${what} to trash`, false, { label: "Undo", run: async () => {
+      await api("/api/trash/restore", { json: { paths: trashed } });
+      toast(`Restored ${what}`);
+      if ($("#view-trash").classList.contains("active")) loadTrash(); else await refreshList();
+    } });
     await refreshList();
   });
-});
+}
 
 // Move dialog
-$("#btn-move").addEventListener("click", async () => {
-  const sel = selectedEntries();
+async function moveEntries(sel) {
   await loadFolders();
   const blocked = sel.filter((e) => e.type === "dir").map((e) => e.path);
   const choices = state.folders.filter((f) => !blocked.some((b) => f === b || f.startsWith(b + "/")) && f !== state.path);
@@ -874,11 +1043,10 @@ $("#btn-move").addEventListener("click", async () => {
   okBtn.disabled = true;
   draw();
   if (await openDialog($("#dlg-move")) && chosen !== null) moveTo(sel.map((e) => e.path), chosen);
-});
+}
 
 // Tag editor
-$("#btn-tags").addEventListener("click", async () => {
-  const [e] = selectedEntries();
+async function editTags(e) {
   const form = $("#dlg-tags form");
   await guard(async () => {
     const tags = await api(`/api/tags?path=${enc(e.path)}`);
@@ -891,7 +1059,7 @@ $("#btn-tags").addEventListener("click", async () => {
     toast("Tags saved");
     setTimeout(refreshList, 2500);
   });
-});
+}
 
 // Upload: button and drag-and-drop from the desktop
 $("#upload-input").addEventListener("change", (e) => { uploadFiles([...e.target.files]); e.target.value = ""; });
@@ -972,6 +1140,21 @@ function enqueue(entries) {
     player.order.push(player.queue.length - 1);
   }
   toast(`Added ${songs.length} song${songs.length === 1 ? "" : "s"} to the queue`);
+  renderQueue();
+}
+
+// Everything in a folder, with the folders inside it.
+const playFolder = (path, queue = false) => guard(async () => {
+  const { entries } = await api(`/api/songs?path=${enc(path)}`);
+  if (!entries.length) { toast("No songs in this folder"); return; }
+  queue ? enqueue(entries) : playList(entries);
+});
+
+function playNext(e) {
+  if (player.pos < 0) return playList([e]);
+  player.queue.push({ ...e });
+  player.order.splice(player.pos + 1, 0, player.queue.length - 1);
+  toast("Plays next");
   renderQueue();
 }
 
@@ -1169,6 +1352,14 @@ toggleBtn.addEventListener("click", () => {
   if (player.pos < 0) return;
   audioEl.paused ? audioEl.play().catch(() => {}) : audioEl.pause();
 });
+document.addEventListener("keydown", (e) => {  // "/": search; Escape: drop the selection
+  if (e.target.closest("input, textarea, select, dialog, .menu") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "/") {
+    e.preventDefault();
+    const box = document.body.dataset.view === "download" ? $("#search-q") : $("#lib-find");
+    if (box.offsetParent) { box.focus(); box.select(); }
+  } else if (e.key === "Escape" && state.selected.size) unselect();
+});
 document.addEventListener("keydown", (e) => {  // space: play / pause, unless typing
   if (e.key !== " " || player.pos < 0 || e.target.closest("input, textarea, select, button, dialog")) return;
   e.preventDefault();
@@ -1195,11 +1386,14 @@ if ("mediaSession" in navigator) {  // lock screen, headphones and keyboard medi
 
 $("#btn-play").addEventListener("click", () => {
   const sel = selectedEntries().filter(isAudio);
+  if (!sel.length && inFolderWithFolders()) return playFolder(state.path);
   playList(sel.length ? sel : state.entries);
 });
+const inFolderWithFolders = () => !state.find && !state.list && state.entries.some((e) => e.type === "dir");
 $("#btn-random").addEventListener("click", () => guard(playRandom));
 $("#btn-enqueue").addEventListener("click", () => {
   const sel = selectedEntries().filter(isAudio);
+  if (!sel.length && inFolderWithFolders()) return playFolder(state.path, true);
   enqueue(sel.length ? sel : state.entries);
 });
 
@@ -1343,7 +1537,7 @@ function renderResults() {
       <div class="meta">
         <div class="title">${esc(r.title)}</div>
         <div class="sub">${esc([r.channel, fmtDuration(r.duration)].filter(Boolean).join(" · "))}</div>
-        ${r.in_library ? `<a class="in-lib" href="#/${esc(r.in_library.split("/").slice(0, -1).join("/"))}"
+        ${r.in_library ? `<a class="in-lib" href="${esc(folderUrl(r.in_library.split("/").slice(0, -1).join("/")))}"
             title="Looks like you have it: ${esc(r.in_library)}">✓ In library · ${esc(r.in_library.includes("/") ? r.in_library.split("/").slice(0, -1).join("/") : "Music")}</a>` : ""}
       </div>
       <div class="btns">
@@ -1351,6 +1545,7 @@ function renderResults() {
         <button class="ghost small edit" title="Choose title, artist and folder">Edit…</button>
         <button class="primary small get">Download</button>
       </div>`;
+    el.dataset.url = r.url;
     $(".get", el).addEventListener("click", () => startDownload({ url: r.url, label: r.title }));
     $(".edit", el).addEventListener("click", () => editDownload(r));
     $(".in-lib", el)?.addEventListener("click", (ev) => {
@@ -1375,6 +1570,8 @@ async function startDownload(body, quiet = false) {
   let linked = false;
   await guard(async () => {
     ({ linked } = await api("/api/downloads", { json: { source: state.source, ...body } }));
+    const btn = $(`.result[data-url="${CSS.escape(body.url)}"] .get`);
+    if (btn) { btn.textContent = "Added"; btn.classList.remove("primary"); }  // still works, for another folder
     if (!quiet) toast(`Queued: ${body.title || body.label}${linked ? " · folder linked" : ""}`);
     pollJobs();
   });
@@ -1417,8 +1614,14 @@ async function pollJobs() {
 
 function renderJobs(jobs) {
   const ul = $("#jobs");
+  const active = jobs.filter((j) => ["queued", "downloading", "converting"].includes(j.status)).length;
+  const failed = jobs.filter((j) => j.status === "error").length;
+  $("#dl-badge").hidden = !active;
+  $("#dl-badge").textContent = active;
+  $("#jobs-count").textContent = [active && `${active} left`, failed && `${failed} failed`].filter(Boolean).join(" · ");
+  $("#btn-clear-jobs").hidden = jobs.length === active;
   $("#btn-stop-jobs").hidden = !jobs.some((j) => j.status === "queued" || (j.status === "downloading" && !j.stop));
-  if (!jobs.length) { ul.innerHTML = `<li class="empty">Nothing yet.</li>`; return; }
+  if (!jobs.length) { ul.innerHTML = `<li class="empty">Songs you download show up here.</li>`; return; }
   ul.innerHTML = "";
   const words = { queued: "Waiting", downloading: "Downloading", converting: "Converting to MP3", done: "Saved",
     skipped: "Skipped", stopped: "Stopped", error: "Failed" };
@@ -1513,9 +1716,7 @@ $("#btn-empty-trash").addEventListener("click", async () => {
 // ------------------------------------------------------------------ start
 
 function start() {
-  const h = decodeURIComponent(location.hash.slice(1));
-  if (isList(h) || h === "download" || h === "trash") showView(h);
-  else { state.path = h.startsWith("/") ? h.slice(1) : ""; showView("library"); }
+  goToUrl();
   renderQueue();
   refreshStatus();
   setInterval(refreshStatus, 15000);

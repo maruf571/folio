@@ -186,6 +186,17 @@ def random_songs(limit: int = 50):
     return {"entries": [_song_entry(t) for t in rows]}
 
 
+@router.get("/songs")
+def songs_inside(path: str, limit: int = 1000):
+    """Every song in a folder and the folders inside it, in album order, to play them all."""
+    c = db.conn()
+    ids = playlists.expand(c, [rel_of(resolve(path))])[:max(1, min(limit, 1000))]
+    rows = {t["id"]: t for t in c.execute(
+        f"""SELECT id, path, title, artist, album, duration, bitrate, has_art, size, mtime, {IS_FAVORITE}
+            FROM tracks WHERE id IN ({",".join("?" * len(ids))})""", ids)}
+    return {"entries": [_song_entry(rows[i]) for i in ids if i in rows]}
+
+
 def _song_entry(t) -> dict:
     """A song as the file list shows it, plus the folder it is in."""
     name = t["path"].rsplit("/", 1)[-1]
@@ -517,7 +528,7 @@ def move(body: MoveBody):
 def delete(body: PathsBody):
     """Move to trash (MUSIC_DIR/.trash). Nothing is erased until the trash is emptied."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    deleted = []
+    deleted, trashed = [], []
     with scanner.lock:
         for rel in body.paths:
             src = resolve(rel)
@@ -527,8 +538,9 @@ def delete(body: PathsBody):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), target)
             deleted.append(rel_of(src))
+            trashed.append(f"{stamp}/{deleted[-1]}")
     scanner.request()
-    return {"deleted": deleted}
+    return {"deleted": deleted, "trashed": trashed}  # trashed: what /trash/restore takes, for Undo
 
 
 @router.get("/trash")

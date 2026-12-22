@@ -503,6 +503,18 @@ def test_spotify_song_is_only_matched_with_the_same_song():
         spotify.find(song, lambda *a: [], extract)
 
 
+def test_songs_inside_a_folder_and_undo_delete(client):
+    make_audio(client.music / "Deep" / "One" / "a.mp3", "A", "X", "One")
+    make_audio(client.music / "Deep" / "Two" / "b.mp3", "B", "X", "Two")
+    rescan(client)
+    inside = lambda p: [e["path"] for e in client.get("/api/songs", params={"path": p}, auth=auth()).json()["entries"]]
+    assert inside("Deep") == ["Deep/One/a.mp3", "Deep/Two/b.mp3"] and inside("Deep/One") == ["Deep/One/a.mp3"]
+    gone = client.post("/api/delete", json={"paths": ["Deep/One/a.mp3"]}, auth=auth()).json()["trashed"]
+    assert not (client.music / "Deep/One/a.mp3").exists()
+    assert client.post("/api/trash/restore", json={"paths": gone}, auth=auth()).status_code == 200
+    assert (client.music / "Deep/One/a.mp3").exists()
+
+
 def test_stop_downloads(client, monkeypatch):
     import threading
     import time
