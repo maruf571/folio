@@ -10,7 +10,7 @@ import mutagen
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import db
@@ -706,6 +706,11 @@ def list_downloads():
     return {"jobs": downloader.list()}
 
 
+@router.post("/downloads/stop")
+def stop_downloads():
+    return {"stopped": downloader.stop_all()}
+
+
 @router.post("/downloads/clear")
 def clear_downloads():
     downloader.clear_finished()
@@ -747,6 +752,24 @@ def check_link(body: LinkBody):
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"Could not read the YouTube link: {str(e)[:300]}")
+
+
+class LinkSong(BaseModel):
+    id: str = Field(pattern=r"^[\w-]{11}$")
+    title: str
+
+
+class LinkDownloadBody(BaseModel):
+    folder: str
+    songs: list[LinkSong]
+
+
+@router.post("/links/download")
+def download_link_songs(body: LinkDownloadBody):
+    try:
+        return {"queued": links.download(rel_of(resolve(body.folder)), [s.model_dump() for s in body.songs])}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @router.post("/downloads/{job_id}/retry")

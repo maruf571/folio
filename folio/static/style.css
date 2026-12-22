@@ -325,7 +325,7 @@ input[type=range]::-moz-range-thumb {
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
 }
-.queue-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.queue-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .queue h3 { margin: 0; font-size: 14px; }
 .queue ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
 .job { padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -438,6 +438,16 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 16px 0
 .grid2 .fpick { max-width: none; flex: none; }
 .grid2 .fpick-input { color: var(--text); font-size: 14px; }
 .grid2 .fpick-list { max-height: 200px; }
+
+/* new songs found by a check */
+#dlg-new { width: min(640px, 92vw); }
+.new-all { display: flex; align-items: center; gap: 10px; padding: 0 10px 8px; }
+.new-list { max-height: 55vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+.new-list h4 { position: sticky; top: 0; margin: 0; padding: 8px 10px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.new-list label { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; }
+.new-list .t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.new-list .d { color: var(--muted); font-variant-numeric: tabular-nums; }
+.new-list .d.long { color: var(--danger); font-weight: 600; }
 
 /* folder linked to YouTube */
 .link-bar {

@@ -252,7 +252,8 @@ function fmtAgo(iso) {
 
 function linkSummary(r) {
   if (!r) return "";
-  return `${r.queued ? `${plural(r.queued, "new song")} downloaded` : "no new songs"} · ${r.already} already had`;
+  const n = r.new ?? r.queued;  // "queued" in results saved before v19
+  return `${n ? `${plural(n, "new song")} found` : "no new songs"} · ${r.already} already had`;
 }
 
 function renderLink() {
@@ -276,14 +277,45 @@ async function editLink() {
   await guard(async () => {
     state.link = await api("/api/links", { json: { folder: state.path, url: input.value.trim() } });
     renderLink();
-    toast("Folder linked. Use Check for new songs to download what's missing.");
+    toast("Folder linked. Use Check for new songs to see what's missing.");
   });
 }
 
-async function checkLink(folder) {
-  const r = await api("/api/links/check", { json: { folder } });
+const checkLink = (folder) => api("/api/links/check", { json: { folder } });
+
+function checkingLinks(on) {  // one check at a time, whichever button started it
+  $("#btn-link-check").disabled = $("#btn-check-links").disabled = on;
+}
+
+// Show the new songs a check found, [{folder, songs}], and download the ones picked.
+async function chooseNew(groups) {
+  const all = groups.flatMap((g) => g.songs.map((s) => ({ ...s, folder: g.folder })));
+  $("#dlg-new-title").textContent = `${plural(all.length, "new song")} on YouTube`;
+  let i = 0;
+  $("#dlg-new-list").innerHTML = groups.map((g) => `<h4>${esc(folderLabel(g.folder))}</h4>` + g.songs.map((s) => `
+    <label><input type="checkbox" data-i="${i++}"><span class="t">${esc(s.title)}</span>
+      <span class="d${s.duration >= 1200 ? " long" : ""}">${s.duration ? fmtDuration(s.duration) : ""}</span></label>`).join("")).join("");
+  const boxes = $$("#dlg-new-list input"), toggle = $("#dlg-new-all"), ok = $("#dlg-new-ok");
+  const picked = () => boxes.filter((b) => b.checked).map((b) => all[b.dataset.i]);
+  const paint = () => {
+    const p = picked();
+    toggle.checked = p.length === all.length;
+    toggle.indeterminate = p.length > 0 && p.length < all.length;
+    ok.disabled = !p.length;
+    const time = fmtLong(p.reduce((n, s) => n + (s.duration || 0), 0));
+    ok.textContent = p.length ? `Download ${plural(p.length, "song")}${time ? ` (${time})` : ""}` : "Download";
+  };
+  $("#dlg-new-list").onchange = paint;
+  toggle.onchange = () => { const on = toggle.checked; boxes.forEach((b) => { b.checked = on; }); paint(); };
+  paint();
+  if (!(await openDialog($("#dlg-new")))) return;
+  const songs = picked();
+  for (const g of groups) {
+    const mine = songs.filter((s) => s.folder === g.folder).map(({ id, title }) => ({ id, title }));
+    if (mine.length) await api("/api/links/download", { json: { folder: g.folder, songs: mine } });
+  }
+  toast(`${plural(songs.length, "song")} queued · see the Download tab`);
   pollJobs();
-  return r;
 }
 
 $("#btn-link").addEventListener("click", editLink);
@@ -297,16 +329,19 @@ $("#btn-link-remove").addEventListener("click", async () => {
   });
 });
 $("#btn-link-check").addEventListener("click", async () => {
-  const btn = $("#btn-link-check");
-  btn.disabled = true;
+  const btn = $("#btn-link-check"), folder = state.path;
+  checkingLinks(true);
   btn.textContent = "Checking…";
   await guard(async () => {
-    const r = await checkLink(state.path);
-    toast(r.queued ? `${plural(r.queued, "new song")} queued · see the Download tab` : `No new songs (${r.already} already had)`);
-    state.link = { ...state.link, last_check: new Date().toISOString(), last_result: r };
-    renderLink();
+    const r = await checkLink(folder);
+    if (state.link?.folder === folder) {  // the user may have opened another folder meanwhile
+      state.link = { ...state.link, last_check: new Date().toISOString(), last_result: r };
+      renderLink();
+    }
+    if (r.songs.length) await chooseNew([{ folder, songs: r.songs }]);
+    else toast(`No new songs (${r.already} already had)`);
   });
-  btn.disabled = false;
+  checkingLinks(false);
   btn.textContent = "Check for new songs";
 });
 
@@ -1373,10 +1408,11 @@ async function pollJobs() {
 
 function renderJobs(jobs) {
   const ul = $("#jobs");
+  $("#btn-stop-jobs").hidden = !jobs.some((j) => j.status === "queued" || (j.status === "downloading" && !j.stop));
   if (!jobs.length) { ul.innerHTML = `<li class="empty">Nothing yet.</li>`; return; }
   ul.innerHTML = "";
   const words = { queued: "Waiting", downloading: "Downloading", converting: "Converting to MP3", done: "Saved",
-    skipped: "Skipped", error: "Failed" };
+    skipped: "Skipped", stopped: "Stopped", error: "Failed" };
   for (const j of jobs) {
     const li = document.createElement("li");
     li.className = `job ${j.status}`;
@@ -1385,11 +1421,12 @@ function renderJobs(jobs) {
       ? `<div class="skip">${esc(j.result)}<button class="ghost small again">Download anyway</button></div>` : "";
     li.innerHTML = `
       <div class="label" title="${esc(j.label)}">${esc(j.label)}</div>
-      <div class="state"><span>${words[j.status]}${j.status === "downloading" ? ` ${Math.round(j.progress)}%` : ""}</span>
+      <div class="state"><span>${j.status !== "downloading" ? words[j.status] : j.stop ? "Stopping…" : `Downloading ${Math.round(j.progress)}%`}</span>
         <span class="muted" title="${esc(where)}">${esc(where.length > 34 ? "…" + where.slice(-33) : where)}</span></div>
       ${["downloading", "converting"].includes(j.status) ? `<div class="progress"><div style="width:${j.status === "converting" ? 100 : j.progress}%"></div></div>` : ""}
       ${skipped}
-      ${j.error ? `<div class="err">${esc(j.error)}</div><button class="small retry" style="margin-top:6px">Retry</button>` : ""}`;
+      ${j.error ? `<div class="err">${esc(j.error)}</div>` : ""}
+      ${j.error || j.status === "stopped" ? `<button class="small retry" style="margin-top:6px">Retry</button>` : ""}`;
     $(".again", li)?.addEventListener("click", () => guard(async () => { await api(`/api/downloads/${j.id}/retry`, { method: "POST" }); pollJobs(); }));
     $(".retry", li)?.addEventListener("click", () => guard(async () => { await api(`/api/downloads/${j.id}/retry`, { method: "POST" }); pollJobs(); }));
     ul.append(li);
@@ -1398,20 +1435,34 @@ function renderJobs(jobs) {
 
 $("#btn-check-links").addEventListener("click", async () => {
   const btn = $("#btn-check-links");
-  btn.disabled = true;
+  checkingLinks(true);
   await guard(async () => {
     const { links } = await api("/api/links");
     if (!links.length) { toast("No folder is linked yet. Open a folder in the Library and choose Link YouTube."); return; }
-    let queued = 0, failed = 0;
+    const groups = [];
+    let failed = 0;
     for (const [i, l] of links.entries()) {
       btn.textContent = `Checking ${i + 1}/${links.length}…`;
-      try { queued += (await checkLink(l.folder)).queued; } catch (e) { failed++; toast(`${folderLabel(l.folder)}: ${e.message}`, true); }
+      try {
+        const { songs } = await checkLink(l.folder);
+        if (songs.length) groups.push({ folder: l.folder, songs });
+      } catch (e) { failed++; toast(`${folderLabel(l.folder)}: ${e.message}`, true); }
     }
-    toast(`Checked ${plural(links.length, "linked folder")}: ${queued ? `${plural(queued, "new song")} queued` : "no new songs"}`
-      + (failed ? `, ${failed} failed` : ""));
+    btn.textContent = "Check linked folders";
+    if (groups.length) await chooseNew(groups);
+    else toast(`Checked ${plural(links.length, "linked folder")}: no new songs${failed ? `, ${failed} failed` : ""}`);
   });
-  btn.disabled = false;
+  checkingLinks(false);
   btn.textContent = "Check linked folders";
+});
+
+$("#btn-stop-jobs").addEventListener("click", async () => {
+  if (!(await confirmBox("Stop all downloads?", "Songs already saved stay. A song being converted is still finished. You can retry any stopped download.", "Stop downloads"))) return;
+  await guard(async () => {
+    const { stopped } = await api("/api/downloads/stop", { method: "POST" });
+    toast(stopped ? `${plural(stopped, "download")} stopped` : "Nothing to stop");
+    pollJobs();
+  });
 });
 
 $("#btn-clear-jobs").addEventListener("click", () => guard(async () => { await api("/api/downloads/clear", { method: "POST" }); pollJobs(); }));

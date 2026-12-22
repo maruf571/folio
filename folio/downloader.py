@@ -16,6 +16,7 @@ import urllib.request
 from urllib.parse import parse_qs, quote_plus, urlparse
 
 import yt_dlp
+from yt_dlp.utils import DownloadCancelled
 from mutagen.id3 import APIC, COMM, ID3, TALB, TDRC, TIT2, TPE1, TPE2, TRCK, ID3NoHeaderError
 
 from .artwork import square_jpeg
@@ -201,14 +202,18 @@ class Job:
     album: str | None = None
     label: str | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
-    status: str = "queued"  # queued | downloading | converting | done | skipped | error
+    status: str = "queued"  # queued | downloading | converting | done | skipped | stopped | error
     force: bool = False  # download even if the folder already has a song with this name
-    link_id: int | None = None  # set for downloads started by a linked folder's check
+    link_id: int | None = None  # set for downloads of a linked folder's new songs
+    stop: bool = False  # asked to stop; the running download ends at its next piece of data
     video_id: str | None = None
     progress: float = 0.0
     error: str | None = None
     result: str | None = None
     created: float = field(default_factory=time.time)
+
+
+FINISHED = ("done", "skipped", "stopped", "error")
 
 
 class Downloader:
@@ -239,8 +244,9 @@ class Downloader:
                   video_id=vid)
         with self.lock:
             self.jobs[job.id] = job
-            while len(self.jobs) > 300:
-                self.jobs.popitem(last=False)
+            # forget the oldest finished ones; waiting and running jobs always stay in the list
+            for old in [j.id for j in self.jobs.values() if j.status in FINISHED][:max(0, len(self.jobs) - 300)]:
+                del self.jobs[old]
         self.queue.put(job)
         return job
 
@@ -250,30 +256,54 @@ class Downloader:
 
     def clear_finished(self) -> None:
         with self.lock:
-            for jid in [j.id for j in self.jobs.values() if j.status in ("done", "skipped", "error")]:
+            for jid in [j.id for j in self.jobs.values() if j.status in FINISHED]:
                 del self.jobs[jid]
 
+    def stop_all(self) -> int:
+        """Cancel the waiting downloads and end the running ones. A song already being converted
+        is finished, since it no longer uses the network. Returns how many were stopped."""
+        n = 0
+        with self.lock:
+            for job in self.jobs.values():
+                if job.status == "queued":
+                    job.status = "stopped"
+                elif job.status == "downloading" and not job.stop:
+                    job.stop = True
+                else:
+                    continue
+                n += 1
+        return n
+
     def retry(self, job_id: str) -> Job | None:
-        """Try a failed download again, or download a skipped one anyway."""
+        """Try a failed or stopped download again, or download a skipped one anyway."""
         with self.lock:
             job = self.jobs.get(job_id)
-        if job is None or job.status not in ("error", "skipped"):
-            return None
-        if job.status == "skipped":
-            job.force = True
-        job.status, job.error, job.progress, job.result = "queued", None, 0.0, None
+            if job is None or job.status not in ("error", "skipped", "stopped"):
+                return None
+            if job.status == "skipped":
+                job.force = True
+            job.error, job.progress, job.result, job.stop = None, 0.0, None, False
+            job.status = "queued"
         self.queue.put(job)
         return job
 
     def _worker(self) -> None:
         while True:
             job = self.queue.get()
+            with self.lock:
+                if job.status != "queued":  # stopped while it was waiting
+                    continue
+                job.status = "downloading"
             try:
                 self._run(job)
             except Exception as e:
-                log.exception("download failed: %s", job.url)
-                job.status = "error"
-                job.error = _short_error(e)
+                if job.stop:
+                    log.info("download stopped: %s", job.url)
+                    job.status = "stopped"
+                else:
+                    log.exception("download failed: %s", job.url)
+                    job.status = "error"
+                    job.error = _short_error(e)
             finally:
                 shutil.rmtree(settings.tmp_dir / job.id, ignore_errors=True)
             if self.on_finish is not None:
@@ -288,6 +318,8 @@ class Downloader:
         job.status = "downloading"
 
         def hook(d: dict) -> None:
+            if job.stop:
+                raise DownloadCancelled("stopped")
             if d.get("status") == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate")
                 if total:
@@ -315,6 +347,8 @@ class Downloader:
                 # metadata first (a few seconds), so a song the folder already has is skipped
                 # before its audio is downloaded
                 info = ydl.extract_info(job.url, download=False)
+                if job.stop:
+                    raise DownloadCancelled("stopped")
                 job.video_id = info.get("id") or job.video_id
                 g_artist, g_title = guess_artist_title(info)
                 title = job.title or g_title

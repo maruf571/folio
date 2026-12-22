@@ -1,8 +1,11 @@
-"""Folders linked to a YouTube playlist, album or channel; "check" downloads what's new.
+"""Folders linked to a YouTube playlist, album or channel; "check" lists what's new.
+
+A check downloads nothing: it returns the new songs, and download() queues the chosen ones.
+There is no timer; a check runs only when it's asked for.
 
 What counts as new: a video this folder's link has never downloaded (or skipped) before, and
 whose title isn't already in the folder. Remembering the videos means a song you delete from
-the folder isn't downloaded again on the next check.
+the folder isn't offered again on the next check.
 """
 
 import json
@@ -68,7 +71,7 @@ def relocate(old: str, new: str) -> None:
 
 
 def check(folder: str) -> dict:
-    """Read the link's song list and queue the songs the folder doesn't have yet."""
+    """Read the link's song list and return the songs the folder doesn't have yet."""
     link = get(folder)
     if not link:
         raise ValueError("this folder has no YouTube link")
@@ -79,24 +82,36 @@ def check(folder: str) -> dict:
     c = db.conn()
     seen = {r["video_id"] for r in c.execute("SELECT video_id FROM link_seen WHERE link_id = ?", (link["id"],))}
     have = folder_titles(dest, folder)
-    queued = already = 0
+    active = {j["video_id"] for j in downloader.list()
+              if j["folder"] == folder and j["status"] in ("queued", "downloading", "converting")}
+    new, already = [], 0
     for e in entries:
-        if e["id"] in seen:
+        if e["id"] in seen or e["id"] in active:
             already += 1
             continue
         if norm(e["guess_title"]) in have:
             already += 1
             _remember(link["id"], e["id"])  # matched by name: no need to look at it again
             continue
-        job = downloader.enqueue(e["url"], folder, label=e["title"], link_id=link["id"])
-        if job.status == "queued":
-            queued += 1
-    result = {"found": len(entries), "queued": queued, "already": already}
+        new.append({"id": e["id"], "title": e["title"], "channel": e.get("channel"), "duration": e.get("duration")})
+    result = {"found": len(entries), "new": len(new), "already": already}
     c.execute("UPDATE folder_links SET last_check = ?, last_result = ? WHERE id = ?",
               (db.now(), json.dumps(result), link["id"]))
     c.commit()
     log.info("checked %s: %s", folder or "(top level)", result)
-    return result
+    return {**result, "songs": new}
+
+
+def download(folder: str, songs: list[dict]) -> int:
+    """Queue the songs chosen from a check. Returns how many."""
+    link = get(folder)
+    if not link:
+        raise ValueError("this folder has no YouTube link")
+    if not resolve_folder(folder).is_dir():
+        raise ValueError("the folder no longer exists")
+    for s in songs:
+        downloader.enqueue(f"https://www.youtube.com/watch?v={s['id']}", folder, label=s["title"], link_id=link["id"])
+    return len(songs)
 
 
 def _remember(link_id: int, video_id: str) -> None:

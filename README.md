@@ -12,8 +12,8 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
   album or playlist link. Pick the destination folder with a type-to-search picker; a new folder
   is created when you type one.
 - **Linked folders.** Link a folder to a YouTube playlist, album or channel. **Check for new songs**
-  then downloads only what the folder doesn't have yet. Songs you delete there aren't downloaded
-  again.
+  then lists what the folder doesn't have yet, with lengths, and you choose what to download.
+  Folio never checks by itself. Songs you delete there aren't offered again.
 - **Fewer duplicates.** Search results already in your library are marked, and a download is
   skipped when its folder already has a song with that title. Titles are compared loosely:
   "(Official Video)", "[HD]", "(feat. …)" and similar don't count.

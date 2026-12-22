@@ -115,7 +115,8 @@
         <aside class="queue">
           <div class="queue-head">
             <h3>Downloads</h3>
-            <button class="ghost small" id="btn-check-links" title="Check every folder linked to YouTube for new songs">Check linked folders</button>
+            <button class="ghost small" id="btn-check-links" title="Look for new songs in every folder linked to YouTube. You choose what to download.">Check linked folders</button>
+            <button class="ghost small danger" id="btn-stop-jobs" hidden>Stop downloads</button>
             <button class="ghost small" id="btn-clear-jobs">Clear finished</button>
           </div>
           <ul id="jobs"><li class="empty">Nothing yet.</li></ul>
@@ -251,10 +252,20 @@
     <form method="dialog">
       <h3>Link to YouTube</h3>
       <p class="muted small">Paste a YouTube or YouTube Music playlist, album or channel link.
-        <strong>Check for new songs</strong> then downloads the songs this folder doesn't have yet
-        (compared by name), as MP3. Songs you delete here aren't downloaded again.</p>
+        <strong>Check for new songs</strong> then lists the songs this folder doesn't have yet
+        (compared by name), and you choose which to download. Folio never checks by itself.
+        Songs you delete here aren't offered again.</p>
       <input id="dlg-link-url" type="url" placeholder="https://music.youtube.com/playlist?list=…" autocomplete="off" required>
       <menu><button value="cancel">Cancel</button><button value="ok" class="primary">Link</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-new">
+    <form method="dialog">
+      <h3 id="dlg-new-title"></h3>
+      <label class="new-all"><input type="checkbox" id="dlg-new-all"> Select all</label>
+      <div class="new-list" id="dlg-new-list"></div>
+      <menu><button value="cancel">Cancel</button><button value="ok" class="primary" id="dlg-new-ok" disabled>Download</button></menu>
     </form>
   </dialog>
 

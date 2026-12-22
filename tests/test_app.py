@@ -389,7 +389,7 @@ def test_download_skips_a_song_the_folder_already_has(client, monkeypatch):
     assert calls == ["ddddddddddd", "eeeeeeeeeee"] and not dl.downloader.claims
 
 
-def test_linked_folder_check_queues_only_new_songs(client, monkeypatch):
+def test_linked_folder_check_lists_new_songs_and_downloads_the_chosen_ones(client, monkeypatch):
     rescan(client)
     from folio import links
     from folio.downloader import downloader
@@ -412,15 +412,73 @@ def test_linked_folder_check_queues_only_new_songs(client, monkeypatch):
                         or type("J", (), {"status": "queued"})())
     links._remember(links.get("Linked")["id"], "h" * 11)  # downloaded once, then deleted by the user
     res = client.post("/api/links/check", json={"folder": "Linked"}, auth=auth()).json()
-    assert res == {"found": 3, "queued": 1, "already": 2}
-    assert [q[0] for q in queued] == ["https://youtu.be/" + "g" * 11]
+    songs = res.pop("songs")
+    assert res == {"found": 3, "new": 1, "already": 2}
+    assert [s["id"] for s in songs] == ["g" * 11] and not queued  # a check downloads nothing
+    r = client.post("/api/links/download", json={"folder": "Linked", "songs": songs}, auth=auth())
+    assert r.json() == {"queued": 1}
+    assert queued == [("https://www.youtube.com/watch?v=" + "g" * 11, "Linked", links.get("Linked")["id"])]
+    bad = {"folder": "Linked", "songs": [{"id": "../x", "title": "x"}]}
+    assert client.post("/api/links/download", json=bad, auth=auth()).status_code == 422
 
     # the link follows the folder when it's renamed, and shows in the folder listing
     client.post("/api/rename", json={"path": "Linked", "name": "Linked2"}, auth=auth())
     listing = client.get("/api/list", params={"path": "Linked2"}, auth=auth()).json()
-    assert listing["link"]["url"].endswith("list=PLx") and listing["link"]["last_result"]["queued"] == 1
+    assert listing["link"]["url"].endswith("list=PLx") and listing["link"]["last_result"]["new"] == 1
     assert client.post("/api/links/remove", json={"folder": "Linked2"}, auth=auth()).status_code == 200
     assert client.get("/api/list", params={"path": "Linked2"}, auth=auth()).json()["link"] is None
+
+
+def test_stop_downloads(client, monkeypatch):
+    import threading
+    import time
+
+    from folio import downloader as dl
+
+    d = dl.Downloader()  # its own queue, with one worker
+    monkeypatch.setattr(dl.settings, "download_workers", 1)
+    monkeypatch.setattr("folio.webapi.downloader", d)
+    started, ran = threading.Event(), []
+
+    class FakeYDL:
+        def __init__(self, opts): self.hook = opts["progress_hooks"][0]
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def extract_info(self, url, download=False):
+            ran.append(url[-11:])
+            return {"id": url[-11:], "title": "Endless " + url[-11:]}
+        def process_ie_result(self, info, download=True):
+            for _ in range(500):
+                self.hook({"status": "downloading", "total_bytes": 100, "downloaded_bytes": 1})
+                started.set()
+                time.sleep(0.01)
+
+    monkeypatch.setattr(dl.yt_dlp, "YoutubeDL", FakeYDL)
+
+    def wait(job, status):
+        end = time.time() + 5
+        while job.status != status and time.time() < end:
+            time.sleep(0.01)
+        assert job.status == status
+
+    a, b = (d.enqueue("https://youtu.be/" + x * 11, "Rock") for x in "ab")
+    d.start()
+    assert started.wait(5)
+    assert client.post("/api/downloads/stop", auth=auth()).json() == {"stopped": 2}
+    assert b.status == "stopped"
+    wait(a, "stopped")
+    assert a.error is None and not d.claims and ran == ["a" * 11]
+
+    # a stopped download can be started again, and runs once
+    started.clear()
+    assert client.post(f"/api/downloads/{b.id}/retry", auth=auth()).status_code == 200
+    assert started.wait(5)
+    d.stop_all()
+    wait(b, "stopped")
+    time.sleep(0.1)
+    assert ran == ["a" * 11, "b" * 11]
+    client.post("/api/downloads/clear", auth=auth())
+    assert d.list() == []
 
 
 def test_favorites_are_shared_with_subsonic_and_survive_the_trash(client):
