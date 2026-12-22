@@ -130,7 +130,15 @@ function showView(name) {
   history.replaceState(null, "", name === "library" ? `#/${state.path}` : `#${name}`);
 }
 
-$$(".tab").forEach((t) => t.addEventListener("click", () => showView(t.dataset.view)));
+$$(".tab").forEach((t) => t.addEventListener("click", () => {
+  if (t.dataset.view === "library") {  // always the start page, wherever you were
+    clearTimeout(findTimer);
+    state.path = "";
+    state.find = $("#lib-find").value = "";
+    state.pages.delete("");
+  }
+  showView(t.dataset.view);
+}));
 
 async function refreshStatus() {
   try {
@@ -570,6 +578,7 @@ function updateActions() {
   // New folder and upload go into the current folder, which a results list doesn't have.
   const noFolder = !!state.find || state.fav;
   $("#btn-mkdir").disabled = noFolder;
+  $("#btn-random").hidden = noFolder || state.path !== "";
   $("label[for=upload-input]").classList.toggle("disabled", noFolder);
   $(".selbar").classList.toggle("has-sel", sel.length > 0);
   $("#lib-meta").innerHTML = sel.length ? `<strong>${sel.length} selected</strong>` : (state.metaHtml || "");
@@ -713,7 +722,8 @@ async function uploadFiles(files) {
 
 // ------------------------------------------------------------------ player & queue
 
-const player = { queue: [], order: [], pos: -1, shuffle: false };
+// random: playing random songs from the whole library; more are added as the queue runs out
+const player = { queue: [], order: [], pos: -1, shuffle: false, random: false };
 const audioEl = $("#audio");
 
 const isAudio = (e) => e.type === "file" && e.audio;
@@ -743,6 +753,7 @@ function buildOrder(startIdx) {
 function playList(entries, startEntry = null) {
   const songs = entries.filter(isAudio);
   if (!songs.length) return;
+  player.random = false;
   player.queue = songs.map((e) => ({ ...e }));
   const startIdx = startEntry ? Math.max(0, songs.findIndex((e) => e.path === startEntry.path)) : 0;
   buildOrder(player.shuffle && !startEntry ? Math.floor(Math.random() * songs.length) : startIdx);
@@ -759,6 +770,34 @@ function enqueue(entries) {
   }
   toast(`Added ${songs.length} song${songs.length === 1 ? "" : "s"} to the queue`);
   renderQueue();
+}
+
+async function playRandom() {
+  const { entries } = await api("/api/random");
+  if (!entries.length) { toast("No songs in the library yet"); return; }
+  playList(entries);
+  player.random = true;
+  addRandom();
+}
+
+let addingRandom = false;
+
+async function addRandom() {
+  if (!player.random || addingRandom || player.order.length - player.pos > 10) return;
+  addingRandom = true;
+  const queue = player.queue;
+  await guard(async () => {
+    const { entries } = await api("/api/random");
+    if (!player.random || player.queue !== queue) return;  // something else was started meanwhile
+    const had = new Set(queue.map((e) => e.path));
+    const fresh = entries.filter((e) => !had.has(e.path));
+    for (const e of fresh.length ? fresh : entries) {  // a small library starts over
+      queue.push(e);
+      player.order.push(queue.length - 1);
+    }
+    renderQueue();
+  });
+  addingRandom = false;
 }
 
 function playCurrent() {
@@ -787,6 +826,7 @@ function playCurrent() {
   }
   renderQueue();
   markPlayingRow();
+  addRandom();
 }
 
 function step(delta) {
@@ -808,7 +848,7 @@ function stopPlayer() {
   audioEl.pause();
   audioEl.removeAttribute("src");
   audioEl.load();
-  player.queue = []; player.order = []; player.pos = -1;
+  player.queue = []; player.order = []; player.pos = -1; player.random = false;
   $("#player").hidden = true;
   document.body.classList.remove("has-player");
   $("#queue-panel").classList.remove("open");
@@ -947,6 +987,7 @@ $("#btn-play").addEventListener("click", () => {
   const sel = selectedEntries().filter(isAudio);
   playList(sel.length ? sel : state.entries);
 });
+$("#btn-random").addEventListener("click", () => guard(playRandom));
 $("#btn-enqueue").addEventListener("click", () => {
   const sel = selectedEntries().filter(isAudio);
   enqueue(sel.length ? sel : state.entries);

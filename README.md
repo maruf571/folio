@@ -24,6 +24,7 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
   and they are the same songs as the favorites ("starred") in your Subsonic apps.
 - **Listen in the browser.** Folders of songs with cover art show as albums. A play queue with
   shuffle, and media-key support.
+- **Play random** starts random songs from the whole library and keeps going.
 - **Stream to phones** over the Subsonic / OpenSubsonic API (folder browsing, artists, albums,
   search, stars, playlists, transcoding). Recommended apps: **[Amperfy](https://github.com/BLeeEZ/amperfy)**
   on iPhone and iPad, **[Symfonium](https://symfonium.app)** on Android. Other Subsonic apps should

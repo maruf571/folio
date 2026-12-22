@@ -471,3 +471,16 @@ def test_favorites_are_shared_with_subsonic_and_survive_the_trash(client):
 
     assert set_fav(999999, True) == 404
     assert client.get("/api/favorites").status_code == 401
+
+
+def test_random_songs_come_from_the_whole_library_and_skip_broken_ones(client):
+    (client.music / "Broken").mkdir()
+    (client.music / "Broken" / "no audio.mp3").write_bytes(b"not audio")
+    rescan(client)
+    got = client.get("/api/random", params={"limit": 200}, auth=auth()).json()["entries"]
+    paths = [e["path"] for e in got]
+    assert {"song1.mp3", "gaan.flac", "loose.mp3"} <= {e["name"] for e in got}
+    assert len(paths) == len(set(paths)) and "Broken/no audio.mp3" not in paths
+    assert all(e["audio"] and e["track"]["id"] for e in got)
+    assert len(client.get("/api/random", params={"limit": 2}, auth=auth()).json()["entries"]) == 2
+    assert client.get("/api/random").status_code == 401

@@ -174,6 +174,17 @@ def find(q: str, limit: int = 300):
     return {"q": q, "entries": entries, "more": more}
 
 
+@router.get("/random")
+def random_songs(limit: int = 50):
+    """Random songs from the whole library. Songs whose tags were read but that have no
+    length are left out: they are broken, or not really audio a browser can play."""
+    rows = db.conn().execute(
+        f"""SELECT id, path, title, artist, album, duration, bitrate, has_art, size, mtime, {IS_FAVORITE} FROM tracks
+            WHERE NOT (tagged AND coalesce(duration, 0) = 0) ORDER BY RANDOM() LIMIT ?""",
+        [max(1, min(limit, 200))])
+    return {"entries": [_song_entry(t) for t in rows]}
+
+
 def _song_entry(t) -> dict:
     """A song as the file list shows it, plus the folder it is in."""
     name = t["path"].rsplit("/", 1)[-1]
