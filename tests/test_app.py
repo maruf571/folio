@@ -429,6 +429,37 @@ def test_linked_folder_check_lists_new_songs_and_downloads_the_chosen_ones(clien
     assert client.get("/api/list", params={"path": "Linked2"}, auth=auth()).json()["link"] is None
 
 
+def test_downloading_from_a_pasted_list_links_the_folder(client, monkeypatch):
+    from folio import links
+    from folio.downloader import downloader
+
+    jobs = []
+    monkeypatch.setattr(downloader, "enqueue", lambda url, folder, *a, **kw: jobs.append((folder, kw["link_id"]))
+                        or type("J", (), {"id": "x"})())
+
+    def add(folder, source):
+        r = client.post("/api/downloads", json={"url": "https://youtu.be/" + "a" * 11, "folder": folder, "source": source}, auth=auth())
+        assert r.status_code == 200
+        return r.json()["linked"]
+
+    one = "https://youtube.com/playlist?list=PLone&si=abc"
+    assert add("Pasted/New", one) is True  # a new folder is made and linked
+    link = links.get("Pasted/New")
+    assert link["url"] == "https://www.youtube.com/playlist?list=PLone" and (client.music / "Pasted/New").is_dir()
+    assert add("Pasted/New", "https://www.youtube.com/watch?v=aaaaaaaaaaa&list=PLone") is False  # same list
+    assert add("Pasted/New", "https://youtube.com/playlist?list=PLtwo") is False  # the first link stays
+    assert links.get("Pasted/New")["url"] == link["url"]
+    assert [j[1] for j in jobs] == [link["id"], link["id"], None]
+
+    # single videos, endless mixes, searches and other sites link nothing
+    for s in ("https://youtu.be/aaaaaaaaaaa", "https://www.youtube.com/watch?v=aaaaaaaaaaa&list=RDaaaaaaaaaaa",
+              "https://example.com/playlist?list=PLx", None):
+        assert add("Pasted/Single", s) is False
+    assert links.get("Pasted/Single") is None
+    assert links.list_url("https://www.youtube.com/@Someone/videos")
+    links.remove("Pasted/New")
+
+
 def test_stop_downloads(client, monkeypatch):
     import threading
     import time

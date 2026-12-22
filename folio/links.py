@@ -13,7 +13,7 @@ import logging
 from urllib.parse import urlparse
 
 from . import db
-from .downloader import Job, downloader, resolve_folder, search
+from .downloader import Job, downloader, parse_youtube_url, resolve_folder, search
 from .names import folder_titles, norm
 
 log = logging.getLogger("folio.links")
@@ -49,6 +49,33 @@ def set_link(folder: str, url: str) -> dict:
                  ON CONFLICT(folder) DO UPDATE SET url = excluded.url""", (folder, url, db.now()))
     c.commit()
     return get(folder)
+
+
+def list_url(url: str) -> str | None:
+    """The link to keep for a folder: a playlist, album or channel. None for anything else
+    (a single video, an endless mix, another site)."""
+    url = url.strip()
+    if not is_youtube(url):
+        return None
+    vid, playlist = parse_youtube_url(url)
+    if playlist:
+        return f"https://www.youtube.com/playlist?list={playlist}"
+    path = urlparse(url).path
+    return url if not vid and path.startswith(("/@", "/channel/", "/c/", "/user/", "/browse/")) else None
+
+
+def attach(folder: str, url: str) -> tuple[dict | None, bool]:
+    """Link the folder to the list its songs are downloaded from, unless it has a link already.
+
+    Returns (link, True if just made); the link is None when the folder keeps a different one."""
+    target = list_url(url)
+    if not target:
+        return None, False
+    old = get(folder)
+    if old:
+        return (old if (list_url(old["url"]) or old["url"]) == target else None), False
+    resolve_folder(folder).mkdir(parents=True, exist_ok=True)  # may be a new folder
+    return set_link(folder, target), True
 
 
 def remove(folder: str) -> None:

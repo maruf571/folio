@@ -675,6 +675,7 @@ class DownloadBody(BaseModel):
     artist: str | None = None
     album: str | None = None
     label: str | None = None
+    source: str | None = None  # the pasted link this song was found with; the folder is linked to it
 
 
 @router.get("/search")
@@ -694,11 +695,13 @@ def yt_search(q: str, source: str = "music"):
 def add_download(body: DownloadBody):
     folder = body.folder if body.folder is not None else settings.download_dir
     try:
-        resolve_folder(folder)
+        folder = rel_of(resolve_folder(folder))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    job = downloader.enqueue(body.url, folder, body.title, body.artist, body.album, body.label)
-    return {"id": job.id}
+    link, linked = links.attach(folder, body.source) if body.source else (None, False)
+    job = downloader.enqueue(body.url, folder, body.title, body.artist, body.album, body.label,
+                             link_id=link["id"] if link else None)
+    return {"id": job.id, "linked": linked}
 
 
 @router.get("/downloads")

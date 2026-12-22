@@ -1321,6 +1321,7 @@ $("#search-form").addEventListener("submit", async (e) => {
   await guard(async () => {
     const { results } = await api(`/api/search?q=${enc(q)}&source=${$("#search-source").value}`);
     state.results = results;
+    state.source = /^https?:/.test(q) ? q : null;  // a pasted playlist gets linked to the folder
     renderResults();
   });
   if (!state.results.length) box.innerHTML = `<div class="empty">No results.</div>`;
@@ -1359,17 +1360,21 @@ function renderResults() {
 
 $("#btn-download-all").addEventListener("click", async () => {
   if (!(await confirmBox("Download all?", `Queue ${state.results.length} songs into ${folderLabel($("#save-folder").value)}?`, "Download all"))) return;
-  for (const r of state.results) await startDownload({ url: r.url, label: r.title }, true);
-  toast(`Queued ${state.results.length} downloads`);
+  const songs = state.results, source = state.source, folder = $("#save-folder").value;
+  let linked = false;
+  for (const r of songs) linked = (await startDownload({ url: r.url, label: r.title, folder, source }, true)) || linked;
+  toast(`Queued ${songs.length} downloads${linked ? " · folder linked to YouTube" : ""}`);
 });
 
 async function startDownload(body, quiet = false) {
   body.folder = body.folder ?? $("#save-folder").value;
+  let linked = false;
   await guard(async () => {
-    await api("/api/downloads", { json: body });
-    if (!quiet) toast(`Queued: ${body.title || body.label}`);
+    ({ linked } = await api("/api/downloads", { json: { source: state.source, ...body } }));
+    if (!quiet) toast(`Queued: ${body.title || body.label}${linked ? " · folder linked to YouTube" : ""}`);
     pollJobs();
   });
+  return linked;
 }
 
 async function editDownload(r) {

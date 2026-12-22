@@ -11,7 +11,8 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
   VBR), with title, artist, album, year and square cover art embedded. Search, or paste a song,
   album or playlist link. Pick the destination folder with a type-to-search picker; a new folder
   is created when you type one.
-- **Linked folders.** Link a folder to a YouTube playlist, album or channel. **Check for new songs**
+- **Linked folders.** Link a folder to a YouTube playlist, album or channel. Downloading from a pasted
+  link does this for you, unless the folder already has a link. **Check for new songs**
   then lists what the folder doesn't have yet, with lengths, and you choose what to download.
   Folio never checks by itself. Songs you delete there aren't offered again.
 - **Fewer duplicates.** Search results already in your library are marked, and a download is
