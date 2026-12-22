@@ -60,6 +60,7 @@
             <button class="ghost small danger" id="btn-delete" data-needs="1+">Delete</button>
           </div>
         </div>
+        <nav class="letters" id="letters" aria-label="Folders by first letter" hidden></nav>
         <div class="lib-body" id="lib-body">
           <figure class="album-art" id="album-art" hidden>
             <img id="album-img" alt="">
@@ -71,6 +72,11 @@
             <div class="empty" id="find-empty" hidden></div>
           </div>
         </div>
+        <nav class="pager" id="pager" aria-label="Pages" hidden>
+          <button class="small" id="page-prev">Previous</button>
+          <span id="page-text" class="muted" aria-live="polite"></span>
+          <button class="small" id="page-next">Next</button>
+        </nav>
         <div class="drop-hint">Drop files to upload into this folder</div>
       </div>
     </section>

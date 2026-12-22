@@ -9,6 +9,7 @@ const state = {
   findMore: false,
   fav: false,      // the Favorites tab: the same table, showing the favorite songs
   entries: [],
+  pages: new Map(),  // folder path -> { letter, page }, so going back returns to the same place
   selected: new Set(),
   folders: [],
   results: [],
@@ -333,6 +334,70 @@ function albumInfo() {
   return { songs, artist, album: common("album"), year: common("year"), cover: withArt.path };
 }
 
+// Folders with many subfolders are shown in pages, with letters to jump to.
+const PAGE_SIZE = 50;
+
+function letterOf(name) {
+  const c = name.trim().normalize("NFD").charAt(0).toUpperCase();
+  if (/\p{Script=Bengali}/u.test(c)) return "বাংলা";
+  return /\p{L}/u.test(c) ? c : "#";
+}
+
+// Which entries of the current list are on screen. `pages` is 0 for lists that aren't paged.
+function pageInfo() {
+  const all = state.entries, dirs = all.filter((e) => e.type === "dir");
+  if (state.find || state.fav || dirs.length <= PAGE_SIZE) return { shown: all, pages: 0 };
+  const letters = [...new Set(dirs.map((e) => letterOf(e.name)))];
+  const view = state.pages.get(state.path) || { letter: "", page: 0 };
+  const letter = letters.includes(view.letter) ? view.letter : "";  // its last folder may be gone
+  const list = letter ? dirs.filter((e) => letterOf(e.name) === letter) : all;
+  const pages = Math.ceil(list.length / PAGE_SIZE);
+  const page = Math.min(view.page, pages - 1);
+  const start = page * PAGE_SIZE;
+  return { shown: list.slice(start, start + PAGE_SIZE), pages, page, letter, letters, start, total: list.length };
+}
+
+function goToPage(letter, page) {
+  state.pages.set(state.path, { letter, page });
+  state.selected.clear();  // never leave something selected that isn't on screen
+  renderRows();
+}
+
+function renderPager(info) {
+  const bar = $("#letters"), pager = $("#pager");
+  bar.hidden = !info.pages;
+  pager.hidden = info.pages < 2;
+  if (!info.pages) return;
+  bar.innerHTML = ["", ...info.letters].map((l) =>
+    `<button class="ghost small" data-letter="${esc(l)}" aria-pressed="${l === info.letter}">${esc(l || "All")}</button>`).join("");
+  const on = $("[aria-pressed=true]", bar);  // on a phone the letters scroll sideways
+  bar.scrollLeft = on.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2;
+  $("#page-text").textContent = `${info.start + 1}–${info.start + info.shown.length} of ${info.total}`;
+  $("#page-prev").disabled = info.page === 0;
+  $("#page-next").disabled = info.page === info.pages - 1;
+}
+
+$("#letters").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  goToPage(b.dataset.letter, 0);
+  $("#letters [aria-pressed=true]").focus({ preventScroll: true });  // the buttons were redrawn
+});
+for (const [id, step] of [["#page-prev", -1], ["#page-next", 1]]) {
+  $(id).addEventListener("click", () => {
+    const { letter, page } = pageInfo();
+    goToPage(letter, page + step);
+  });
+}
+
+// Turn to the page a new or renamed entry is on.
+function showEntry(path) {
+  const i = state.entries.findIndex((e) => e.path === path);
+  if (i < 0 || !pageInfo().pages) return;
+  if (!pageInfo().shown.some((e) => e.path === path)) goToPage("", Math.floor(i / PAGE_SIZE));
+  $(`#file-rows tr[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "center" });
+}
+
 function renderRows() {
   const album = albumInfo();
   if (album && album.songs.every((e) => e.track?.track_no)) {  // play order = track order
@@ -367,8 +432,10 @@ function renderRows() {
   $("#find-empty").hidden = state.entries.length > 0 || !(state.find || state.fav);
   $("#find-empty").textContent = state.fav ? "No favorites yet. Click the heart next to a song to add it."
     : `No folders or songs match “${state.find}”.`;
+  const info = pageInfo();
+  renderPager(info);
   let n = 0;
-  for (const e of state.entries) {
+  for (const e of info.shown) {
     const tr = document.createElement("tr");
     tr.dataset.path = e.path;
     tr.draggable = true;
@@ -477,7 +544,7 @@ function toggleSelect(path, on) {
 
 $("#check-all").addEventListener("change", (e) => {
   const on = e.target.checked;  // read once: toggleSelect() updates this checkbox as it goes
-  state.entries.forEach((x) => toggleSelect(x.path, on));
+  pageInfo().shown.forEach((x) => toggleSelect(x.path, on));
 });
 
 function selectedEntries() {
@@ -491,7 +558,7 @@ function updateActions() {
     b.disabled = need === "1" ? sel.length !== 1 : need === "1+" ? sel.length < 1 : !(sel.length === 1 && sel[0].audio);
   });
   const all = $("#check-all");
-  all.checked = state.entries.length > 0 && sel.length === state.entries.length;
+  all.checked = sel.length > 0 && sel.length === pageInfo().shown.length;
   all.indeterminate = sel.length > 0 && !all.checked;
   all.disabled = !state.entries.length;
   const selAudio = sel.filter(isAudio).length;
@@ -540,8 +607,9 @@ $("#btn-mkdir").addEventListener("click", async () => {
   const name = await askName("New folder");
   if (!name) return;
   await guard(async () => {
-    await api("/api/mkdir", { json: { path: state.path ? `${state.path}/${name}` : name } });
+    const r = await api("/api/mkdir", { json: { path: state.path ? `${state.path}/${name}` : name } });
     await refreshList();
+    showEntry(r.path);
   });
 });
 
@@ -550,8 +618,9 @@ $("#btn-rename").addEventListener("click", async () => {
   const name = await askName(`Rename "${e.name}"`, e.name);
   if (!name || name === e.name) return;
   await guard(async () => {
-    await api("/api/rename", { json: { path: e.path, name } });
+    const r = await api("/api/rename", { json: { path: e.path, name } });
     await refreshList();
+    showEntry(r.path);
   });
 });
 
