@@ -44,9 +44,13 @@ MP3, organise them in folders in a web UI, and stream them to phone apps over th
 
 ## Screenshots
 
-| Folders | Download from YouTube |
+| Folders, with a menu on every row | Download |
 |---|---|
-| ![Folder list with the play queue](docs/screenshots/folders.png) | ![Searching YouTube Music and downloading songs as MP3](docs/screenshots/download.png) |
+| ![Folder list with the menu of one folder open](docs/screenshots/folders.png) | ![Searching YouTube Music and downloading songs as MP3](docs/screenshots/download.png) |
+
+On a phone, the tabs move to the bottom:
+
+<img src="docs/screenshots/phone-album.png" width="280" alt="An album on a phone, with the player and the tab bar"> <img src="docs/screenshots/phone-menu.png" width="280" alt="The menu of a folder on a phone">
 
 Dark mode follows your system setting:
 
