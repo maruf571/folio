@@ -114,6 +114,23 @@ def test_id3_views_and_search(client):
     assert len(everything["song"]) == 4
 
 
+def test_text_is_compressed_but_songs_are_not(client):
+    gz = {"Accept-Encoding": "gzip"}
+    for url in ("/", "/static/app.js", "/static/style.css"):
+        r = client.get(url, headers=gz, auth=("me", PASSWORD))
+        assert r.headers["content-encoding"] == "gzip" and "Accept-Encoding" in r.headers["vary"]
+        assert int(r.headers.get("content-length", 0)) < len(r.content) / 2
+        plain = client.get(url, headers={"Accept-Encoding": "identity"}, auth=("me", PASSWORD))
+        assert "content-encoding" not in plain.headers and plain.content == r.content
+    for title in ("First", "Amar"):  # an MP3 and a FLAC
+        song = ok(client, "search3", query=title)["searchResult3"]["song"][0]
+        q = {"u": "me", "p": PASSWORD, "id": song["id"]}
+        r = client.get("/rest/stream", params=q, headers=gz)
+        assert "content-encoding" not in r.headers and int(r.headers["content-length"]) == song["size"]
+        r = client.get("/rest/stream", params=q, headers={**gz, "Range": "bytes=100-199"})
+        assert r.status_code == 206 and "content-encoding" not in r.headers and len(r.content) == 100
+
+
 def test_stream_and_range(client):
     song = ok(client, "search3", query="First")["searchResult3"]["song"][0]
     r = rest(client, "stream", id=song["id"])

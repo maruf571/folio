@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
 from . import __version__, db
 from .config import settings
@@ -32,6 +33,11 @@ app = FastAPI(title="Folio", version=__version__, lifespan=lifespan, docs_url=No
 app.include_router(subsonic_router)
 app.include_router(web_router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+# Pages and lists shrink by about 75%. Songs and covers are compressed already, and must keep their
+# length and byte ranges for seeking, so they are sent as they are.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5,
+                   exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"))
 
 
 @app.middleware("http")
